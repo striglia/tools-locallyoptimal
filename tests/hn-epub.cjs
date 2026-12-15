@@ -1,0 +1,223 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const {test} = require('node:test');
+const {JSDOM} = require('jsdom');
+const source = fs.readFileSync(process.env.HN_TOOL || path.join(__dirname,'../hn-to-epub.html'),'utf8');
+const dom = new JSDOM(source,{runScripts:'outside-only',url:'https://example.org/'});
+const w = dom.window;
+Object.assign(w,{Blob,TextEncoder,AbortSignal,AbortController});
+const doc = w.document;
+const code = [...doc.scripts].at(-1).textContent;
+const tool = w.Function(code + `
+    const original = archive;
+    let files;
+    archive = entries => { files = new Map(entries); return original(entries); };
+    return {build: data => ({...makeBook(data),files}),
+            check: typeof preflight === 'function' ? preflight : null, run, reset};`)();
+
+function fixture() {
+    const root = {id:1,type:'story',by:'asker',title:'Q & A',text:'Body',kids:[2,4]};
+    const items = new Map([[1,root],
+        [2,{id:2,parent:1,by:'alice',text:'A &amp; B',kids:[3]}],
+        [3,{id:3,parent:2,by:'bob',text:'&gt; A &amp; B<p>Text <a href="https://example.org/">source</a></p>'}],
+        [4,{id:4,parent:1,deleted:true}]]);
+    return {root,items};
+}
+
+if (process.argv[2] === 'audit') {
+    const packages = JSON.parse(fs.readFileSync(0,'utf8'));
+    for (const [name,entries] of Object.entries(packages)) {
+        console.log(name, JSON.stringify(tool.check(new Map(Object.entries(entries)))));
+    }
+} else {
+    const build = () => tool.build(fixture());
+    test('reader defaults in export, styled preview, intact thread and quote',()=>{
+        const {files,preview} = build();
+        const css = files.get('style.css');
+        assert.doesNotMatch(css,/\.book\s*\{[^}]*(?:font:|font-size:|line-height:)/);
+        assert.match(source,/#paper\s*\{[^}]*Georgia/);
+        assert.match(files.get('t1.xhtml'),/<blockquote>A &amp; B<\/blockquote>/);
+        assert.match(files.get('t1.xhtml'),/href="#c2"/);
+        assert.match(files.get('t1.xhtml'),/First reply/);
+        assert.match(files.get('t1.xhtml'),/href="https:\/\/example.org\/"/);
+        assert.match(files.get('t2.xhtml'),/\[deleted\]/);
+        assert.match(preview,/First reply/);
+        assert.equal(tool.check(files).length,0);
+    });
+
+    function differential(name,file,from,to,code,level='warning') {
+        test(name,()=>{
+            const {files} = build();
+            const before = files.get(file);
+            assert.ok(before.includes(from),from);
+            files.set(file,before.replace(from,to));
+            const issue = tool.check(files).find(i=>i.code===code);
+            assert.ok(issue,code);
+            assert.equal(issue.level,level);
+            assert.ok(issue.where.includes(file));
+            files.set(file,before);
+            assert.equal(tool.check(files).length,0);
+        });
+    }
+    const lang = '<dc:language>en</dc:language>';
+    differential('Polish id report','book.opf',lang,'<dc:language id="l">pl</dc:language>','LANG_ATTR');
+    differential('Polish xsi:type report','book.opf',lang,
+        '<dc:language xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="dcterms:RFC3066">PL</dc:language>','LANG_ATTR');
+    differential('Czech id report','book.opf',lang,'<dc:language id="l">cs</dc:language>','LANG_ATTR');
+    differential('missing language','book.opf',lang,'','LANG_MISSING','error');
+    differential('fixed layout','book.opf','</metadata>','<meta property="rendition:layout">pre-paginated</meta></metadata>','FIXED');
+    differential('broken parent','t1.xhtml','href="#c2"','href="#absent"','TARGET','error');
+    differential('broken XML','t1.xhtml','</article>','</section>','XML','error');
+    differential('duplicate ID','t1.xhtml','id="c3"','id="c2"','DUP_ID','error');
+    test('Kindle heading targets for opening post and Contents',()=>{
+        const {files} = build();
+        assert.match(files.get('start.xhtml'),/<h1 id="post">/);
+        assert.match(files.get('nav.xhtml'),/<h1 id="contents">/);
+        for (const file of ['start.xhtml','t1.xhtml','t2.xhtml']) {
+            assert.ok(files.get(file).includes('href="nav.xhtml#contents"'));
+        }
+        assert.ok(files.get('t1.xhtml').includes('href="start.xhtml#post"'));
+    });
+    test('V3 TOC paragraph triggers Previewer W30013 and E24012',()=>{
+        const {files} = build();
+        const nav = files.get('nav.xhtml');
+        const note = '<p>Counts include the opening comment of each thread.</p>';
+        files.set('nav.xhtml',nav.replace('<ol>',note+'<ol>'));
+        const bad = tool.check(files);
+        assert.equal(bad.length,1);
+        assert.equal(bad[0].level,'error');
+        assert.equal(bad[0].code,'TOC_STRUCTURE');
+        assert.match(bad[0].message,/W30013.*E24012.*<p>/);
+        for (const fixed of [nav.replace('</nav>','</nav>'+note),nav.replace('<h1 id="contents">Contents</h1><ol>','<ol id="contents">')]) {
+            files.set('nav.xhtml',fixed);
+            assert.equal(tool.check(files).length,0);
+        }
+    });
+    differential('TOC inversion','nav.xhtml','href="t2.xhtml"','href="start.xhtml"','TOC_ORDER','error');
+    differential('body font override','style.css','.book {','.book { font-size:12pt;','BODY_STYLE');
+    const risk = (name,markup,code) => differential(name,'t1.xhtml','A &amp; B',markup,code);
+    risk('SVG','<svg xmlns="http://www.w3.org/2000/svg"/>','MEDIA');
+    risk('video','<video/>','MEDIA');
+    risk('equation','<math xmlns="http://www.w3.org/1998/Math/MathML"/>','MATH');
+    risk('mixed table directions','<table><tr><td dir="rtl">a</td><td dir="ltr">b</td></tr></table>','TABLE_DIR');
+    risk('nested notes','<aside epub:type="footnote"><aside epub:type="footnote">a</aside></aside>','NESTED_NOTE');
+    risk('note citing another note','<aside epub:type="footnote"><a epub:type="noteref" href="t2.xhtml#c4">note</a></aside>','NESTED_NOTE');
+    test('no false positives for syntax, plain quotes or escaped markup',()=>{
+        const {files}=build();
+        for (const val of ['pl','cs','<dc:language id="l">en</dc:language>','<dc:language id="l">de</dc:language>']) {
+            files.set('book.opf',build().files.get('book.opf').replace(lang,val.startsWith('<')?val:lang.replace('en<',val+'<')));
+            assert.equal(tool.check(files).length,0);
+        }
+        files.set('t1.xhtml',files.get('t1.xhtml').replace('A &amp; B',
+            '<blockquote><blockquote>&lt;svg&gt;</blockquote></blockquote><aside epub:type="footnote">ok</aside>'));
+        assert.equal(tool.check(files).length,0);
+    });
+    test('warnings allow download, broken parent stops it and clears previous URL',async()=>{
+        const {items} = fixture();
+        w.fetch = async url=>({ok:true,json:()=>items.get(Number(url.match(/(\d+)\.json/)[1]))});
+        let revoked;
+        w.URL.createObjectURL = ()=>'blob:fixture';
+        w.URL.revokeObjectURL = url=>{ revoked=url; };
+        doc.getElementById('source').value='1';
+        const download = doc.getElementById('download');
+        const checks = doc.getElementById('checks');
+        const reader = doc.getElementById('reader');
+        const original = reader.textContent;
+        reader.textContent += 'body { font-size:12pt; }';
+        // Simulate a serializer regression on the second build.
+        const controlled = w.Function(code.replace('anchor(parent,',
+            'anchor(window.brokenParent ? 9999 : parent,')+'\nreturn run;')();
+        await controlled();
+        assert.equal(download.href,'blob:fixture');
+        const advisory = checks?.textContent;
+        assert.equal(download.download,'HN-1.epub');
+        reader.textContent = original;
+        w.brokenParent = true;
+        await controlled();
+        assert.equal(revoked,'blob:fixture');
+        assert.ok(!download.hasAttribute('href'),'bad parent must block download');
+        assert.match(advisory,/BODY_STYLE/);
+        assert.match(checks.textContent,/TARGET.*t1.xhtml#c3.*#c9999/);
+        assert.ok(checks.open && !checks.hidden);
+        assert.ok(doc.getElementById('result').hidden);
+
+    });
+}
+
+if (process.argv[2] !== 'audit') {
+    async function page(canShare,share) {
+        const win = new JSDOM(source,{runScripts:'outside-only',url:'https://example.org/'}).window;
+        const {items} = fixture();
+        let blob;
+        Object.assign(win,{File,Blob,TextEncoder,AbortSignal,AbortController,
+            fetch:async url=>({ok:true,json:()=>items.get(Number(url.match(/(\d+)\.json/)[1]))})});
+        Object.assign(win.navigator,{canShare,share});
+        win.URL.createObjectURL = data=>{ blob=data; return 'blob:fixture'; };
+        win.URL.revokeObjectURL = ()=>{};
+        const app = win.Function(code+'\nreturn {run,reset};')();
+        const el = id=>win.document.getElementById(id);
+        el('source').value='1';
+        await app.run();
+        assert.equal(el('result').hidden,false);
+        return {app,el,blob,step:()=>win.document.querySelector('[aria-current]').textContent[0]};
+    }
+    test('share only the exact download file on tap',async()=>{
+        let probe, sent;
+        const {el,blob,step} = await page(data=>{probe=data.files[0];return true;},async data=>{sent=data;});
+        assert.equal(sent,undefined);
+        assert.equal(el('share').hidden,false);
+        assert.equal(el('download').href,'blob:fixture');
+        await el('share').onclick();
+        assert.deepEqual(Object.keys(sent),['files']);
+        assert.equal(sent.files.length,1);
+        assert.equal(sent.files[0],probe);
+        assert.equal(probe.name,'HN-1.epub');
+        assert.equal(probe.type,'application/epub+zip');
+        assert.deepEqual(await probe.arrayBuffer(),await blob.arrayBuffer());
+        assert.equal(step(),'3');
+    });
+    for (const [name,probe] of [['absent',undefined],['unsupported',()=>false],
+        ['blocked',()=>{throw Error('blocked');}]]) {
+        test('download fallback when sharing is '+name,async()=>{
+            const {el,step} = await page(probe,probe && assert.fail);
+            assert.equal(el('share').hidden,true);
+            assert.ok(el('download').classList.contains('primary'));
+            assert.equal(el('download').download,'HN-1.epub');
+            el('download').onclick();
+            assert.equal(step(),'3');
+        });
+    }
+    test('cancellation allows retry and access failure promotes download',async()=>{
+        let calls=0;
+        const {el,step} = await page(()=>true,async()=>{
+            throw new DOMException('unavailable',++calls===1?'AbortError':'NotAllowedError');
+        });
+        await el('share').onclick();
+        assert.equal(step(),'2');
+        assert.match(el('exportNote').textContent,/canceled/);
+        assert.equal(el('share').disabled,false);
+        await el('share').onclick();
+        assert.equal(calls,2);
+        assert.ok(el('download').classList.contains('primary'));
+        assert.equal(el('download').href,'blob:fixture');
+        assert.equal(step(),'2');
+    });
+    test('ignore duplicate taps and stale completion after rebuild',async()=>{
+        let resolve,calls=0;
+        const {el,app,step} = await page(()=>true,()=>new Promise(done=>{calls++;resolve=done;}));
+        const pending = el('share').onclick();
+        assert.equal(el('share').disabled,true);
+        await el('share').onclick();
+        assert.equal(calls,1);
+        await app.run();
+        resolve();
+        await pending;
+        assert.equal(step(),'2');
+        assert.equal(el('share').disabled,false);
+        app.reset();
+        assert.equal(el('share').hidden,true);
+        assert.ok(!el('download').hasAttribute('href'));
+    });
+}

@@ -58,6 +58,8 @@ body { max-width:820px; color:var(--tx); background:var(--bg); margin:40px auto;
         a,button { color:var(--accent) }
         button { cursor:pointer; padding:0; border:0; background:none; text-decoration:underline }
         .primary { display:inline-block; color:white; background:#075fc5; font-weight:600; text-decoration:none }
+        .primary[hidden] { display:none }
+        .primary:disabled { opacity:.6; cursor:wait }
         .primary:hover { background:#064f9e }
         small,footer,#stats { color:var(--tx2); font-size:.93rem }
         #status:empty { display:none }
@@ -96,8 +98,14 @@ body { max-width:820px; color:var(--tx); background:var(--bg); margin:40px auto;
             .reader { padding:0 4% }
         }
     </style>
+    <style>
+        #checks { font-size:.9rem; overflow-wrap:anywhere; margin-top:12px }
+        #checks summary { cursor:pointer; color:var(--tx2) }
+        #checks p { margin:.45em 0 }
+        #paper { font:1.05em/1.52 Georgia,serif }
+    </style>
     <style id="reader">
-        .book { font:1.05em/1.52 Georgia,serif; overflow-wrap:anywhere; word-wrap:break-word }
+        .book { overflow-wrap:anywhere; word-wrap:break-word }
         .book p { margin:.65em 0; text-indent:0 }
         .book article { margin:1.2em 0 0; border-top:1px solid #999; padding-top:.8em }
         .book .text { margin:.65em 0 }
@@ -128,8 +136,8 @@ body { max-width:820px; color:var(--tx); background:var(--bg); margin:40px auto;
 <main>
 <ol class="steps" aria-label="How to read on Kindle">
     <li aria-current="step"><b>1. Build</b><small>Enter an HN discussion.</small></li>
-    <li><b>2. Download</b><small>Save the EPUB to your device.</small></li>
-    <li><b>3. Send to Kindle</b><small>Upload the saved file to Amazon.</small></li>
+    <li><b>2. Share or download</b><small>Choose how to open the EPUB.</small></li>
+    <li><b>3. Send to Kindle</b><small>Choose Kindle or upload the file.</small></li>
 </ol>
 <form id="form">
     <button type="reset" style="float:right">Clear</button>
@@ -142,14 +150,16 @@ body { max-width:820px; color:var(--tx); background:var(--bg); margin:40px auto;
     <p id="status" role="status"></p>
     <progress id="meter" hidden aria-label="Comments loaded"></progress>
 </form>
+<details id="checks" hidden></details>
 <section id="result" hidden>
     <h2 id="title"></h2>
     <p id="stats"></p>
     <div class="actions">
-        <a id="download" class="primary">2. Download EPUB</a>
-        <a id="export" href="https://www.amazon.com/sendtokindle" rel="noreferrer" target="_blank">3. Send to Kindle ↗</a>
+        <button type="button" id="share" class="primary" hidden>Share EPUB…</button>
+        <a id="download" class="primary">Download EPUB</a>
+        <a id="export" href="https://www.amazon.com/sendtokindle" rel="noreferrer" target="_blank">Upload to Kindle ↗</a>
     </div>
-    <small id="exportNote">Choose the downloaded EPUB on Amazon’s page, or use Share → Kindle on your phone. Nothing is sent automatically.</small>
+    <small id="exportNote" role="status"></small>
     <div class="reader">
         <div class="running"><span>Hacker News</span><span>Thread preview</span></div>
         <div class="book" id="paper" role="region" aria-label="Thread preview" tabindex="0"></div>
@@ -164,7 +174,7 @@ const $ = id => document.getElementById(id);
 const hn = 'https://news.ycombinator.com/item?id=';
 const api = 'https://hacker-news.firebaseio.com/v0/item/';
 const meter = $('meter');
-let active, fileURL;
+let active, fileURL, shareFile;
 
 function parseID(value) {
     let text = value.trim();
@@ -335,6 +345,149 @@ function archive(files) {
     const end = header(0x4b50,0x0605,0,0,files.size,files.size,size,size>>>16,offset,offset>>>16,0);
     return new Blob(local.concat(directory,end),{type:'application/epub+zip'});
 }
+// Inspect the exporter's flat, generated package before ZIP creation. These
+// checks are not a general EPUB validator or an Amazon conversion emulator.
+function preflight(files) {
+    const issues = [];
+    const report = (code,where,message,level='warning') => issues.push({code,where,message,level});
+    const error = (code,where,message) => report(code,where,message,'error');
+    const parser = new DOMParser();
+    const epubNS = 'http://www.idpf.org/2007/ops';
+    const dc = 'http://purl.org/dc/elements/1.1/';
+    const types = el => (el.getAttributeNS(epubNS,'type') || '').split(/\s+/);
+    const docs = new Map(), ids = new Map();
+    for (const [file,text] of files) {
+        if (!/\.(xhtml|xml|opf)$/.test(file)) continue;
+        const doc = parser.parseFromString(text,'application/xml');
+        const problem = doc.getElementsByTagName('parsererror')[0];
+        if (problem) {
+            error('XML',file,'Repair malformed XML. ' + problem.textContent.trim().slice(0,180));
+            continue;
+        }
+        docs.set(file,doc);
+        const targets = new Set();
+        for (const el of doc.querySelectorAll('[id]')) {
+            const id = el.getAttribute('id');
+            if (targets.has(id)) error('DUP_ID',file+'#'+id,'Use a unique ID for this target.');
+            targets.add(id);
+        }
+        ids.set(file,targets);
+    }
+    if (issues.some(i=>i.code==='XML')) return issues;
+    const opf = docs.get('book.opf');
+    if (!opf) {
+        error('PACKAGE','book.opf','Restore the package document.');
+        return issues;
+    }
+    const languages = [...opf.getElementsByTagNameNS(dc,'language')];
+    if (!languages.some(el=>el.textContent.trim()))
+        error('LANG_MISSING','book.opf','Supply a nonempty Dublin Core language.');
+    for (const el of languages) {
+        const lang = el.textContent.trim().toLowerCase();
+        const attrs = [...el.attributes].filter(a=>a.name==='id' ||
+            (a.namespaceURI==='http://www.w3.org/2001/XMLSchema-instance' && a.localName==='type'));
+        if ((lang==='pl' && attrs.length) || (lang==='cs' && el.hasAttribute('id')))
+            report('LANG_ATTR','book.opf dc:language',
+                'Reported E016 risk for '+lang+' with '+attrs.map(a=>a.name).join(', ')+
+                '. Keep the language and try plain metadata. This is not an EPUB syntax verdict.');
+    }
+    for (const meta of opf.querySelectorAll('meta[property="rendition:layout"]')) {
+        if (meta.textContent.trim()==='pre-paginated')
+            report('FIXED','book.opf','The book requests fixed pages. Use reflowable layout for adjustable text.');
+    }
+    const manifest = new Map();
+    for (const item of opf.querySelectorAll('manifest > item')) {
+        const href = item.getAttribute('href');
+        manifest.set(item.getAttribute('id'),href);
+        if (!files.has(href)) error('MANIFEST','book.opf','Restore missing resource '+href+'.');
+    }
+    const order = [...opf.querySelectorAll('spine > itemref')].map(el=>{
+        const ref = el.getAttribute('idref');
+        if (!manifest.has(ref)) error('SPINE','book.opf','Unknown reading order item '+ref+'.');
+        return manifest.get(ref);
+    });
+    const nav = docs.get('nav.xhtml');
+    const toc = nav && [...nav.querySelectorAll('nav')].find(el=>types(el).includes('toc'));
+    if (!toc?.querySelector('a[href]')) error('TOC','nav.xhtml','Restore the linked table of contents.');
+    if (toc) {
+        const tags = [...toc.children].map(el=>el.localName);
+        const content = [...toc.childNodes].some(n=>n.nodeType===3 && n.textContent.trim());
+        if (content || !/^(?:h[1-6] )?ol$/.test(tags.join(' '))) {
+            const found = tags.map(t=>'<'+t+'>').join(' ') + (content ? ' and loose text' : '');
+            error('TOC_STRUCTURE','nav.xhtml nav[epub:type="toc"]',
+                'Kindle Previewer W30013 / E24012 risk. Found '+(found || 'no children')+
+                '. Keep only an optional heading and one <ol>. Move explanatory paragraphs outside <nav>.');
+        }
+    }
+    const css = files.get('style.css') || '';
+    // Inspect only known body selectors in the generated stylesheet.
+    for (const [,selectors,body] of css.replace(/\/\*[\s\S]*?\*\//g,'').matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        const selector = selectors.split(',').map(s=>s.trim()).find(s=>['body','body.book','.book','p','.book p','.book .text'].includes(s));
+        if (selector && /(?:^|;)\s*(font|font-size|line-height)\s*:/i.test(body))
+            report('BODY_STYLE','style.css '+selector,'Remove body font and line-height overrides so readers can set typography.');
+    }
+    if (files.has('META-INF/encryption.xml'))
+        report('PROTECTION','META-INF/encryption.xml','Check for protected content. Font obfuscation alone does not establish DRM.');
+
+    let last = -1;
+    for (const [file,doc] of docs) {
+        if (!file.endsWith('.xhtml')) continue;
+        const where = el => file + (el.closest('[id]') ? '#'+el.closest('[id]').getAttribute('id') : '');
+        for (const el of doc.querySelectorAll('svg, video, audio, math, table, img, object')) {
+            const tag = el.localName;
+            if (tag==='math') report('MATH',where(el),'MathML detected. Provide a text equivalent for Send to Kindle.');
+            else if (tag==='table') {
+                const directions = new Set([el,...el.querySelectorAll('[dir]')].map(e=>e.getAttribute('dir')).filter(Boolean));
+                if (directions.has('ltr') && directions.has('rtl'))
+                    report('TABLE_DIR',where(el),'Mixed table directions. Separate left-to-right and right-to-left sections.');
+                else report('TABLE',where(el),'Review this table for size and drop caps. Split large tables if necessary.');
+            } else if (tag==='img' && !/\.svg(?:$|[?#])|^data:image\/svg/i.test(el.getAttribute('src')||'')) {
+                report('IMAGE',where(el),'Check the image for linear gradients. Pixel content was not inspected.');
+            } else report('MEDIA',where(el),'Review <'+tag+'>. Prefer a text description and link for Send to Kindle.');
+        }
+        for (const note of doc.querySelectorAll('aside, section, div, p, li, span')) {
+            if (!types(note).includes('footnote') && note.getAttribute('role')!=='doc-footnote') continue;
+            const nested = [...note.querySelectorAll('*')].find(el=>
+                types(el).some(t=>t==='noteref'||t==='footnote') ||
+                ['doc-footnote','doc-noteref'].includes(el.getAttribute('role')));
+            if (nested) report('NESTED_NOTE',where(note),'A footnote contains a note or note reference. Move nested notes into the main text.');
+        }
+        for (const link of doc.querySelectorAll('a[href],link[href]')) {
+            const href = link.getAttribute('href');
+            if (/^(https?:|mailto:)/i.test(href)) continue;
+            const [path,fragment] = href.split('#');
+            const target = path || file;
+            if (!files.has(target) || (fragment && !ids.get(target)?.has(fragment))) {
+                error('TARGET',where(link),'Repair unresolved link '+href+'.');
+            } else if (toc?.contains(link)) {
+                const pos = order.indexOf(target);
+                if (pos<0 || pos<last) error('TOC_ORDER',file,'Align '+href+' with the spine reading order.');
+                last = pos;
+            }
+        }
+    }
+    return issues;
+}
+
+function displayChecks(issues) {
+    const box = $('checks');
+    box.replaceChildren();
+    const summary = document.createElement('summary');
+    summary.textContent = issues.length ? 'Local EPUB checks · '+issues.length+' findings' :
+        'Local EPUB checks · no flagged issues';
+    box.append(summary);
+    const info = document.createElement('p');
+    info.textContent = 'Checks cover generated markup, metadata and link targets. Only Amazon can confirm adjustable layout. Page count and Kindle footnote detection cannot be predicted here.';
+    box.append(info);
+    for (const issue of issues) {
+        const line = document.createElement('p');
+        line.textContent = issue.level+' · '+issue.code+' · '+issue.where+' — '+issue.message;
+        box.append(line);
+    }
+    box.open = issues.length>0;
+    box.hidden = false;
+}
+
 function makeBook({root,items}) {
     const files = new Map();
     const stamp = new Date().toISOString().slice(0,19) + 'Z';
@@ -397,29 +550,32 @@ function makeBook({root,items}) {
                 stack.push({id:children[i],depth:depth+1,parent:id,num:number});
         }
         toc.push('<li><a href="' + file + '">' + name(items.get(top)) + ' (' + parts.length + ') · ' + summary + '</a></li>');
-        page(file,heading,'<h2>' + heading + '</h2><a href="nav.xhtml">Contents</a>' + parts.join(''));
+        page(file,heading,'<h2>' + heading + '</h2><a href="nav.xhtml#contents">Contents</a>' + parts.join(''));
     }
     const stats = total + ' entries · ' + roots.length + ' threads · deepest reply ' + deepest +
         ' · ' + missing + ' deleted or unavailable';
     const warning = root.descendants != null && root.descendants !== total
         ? ' HN reported ' + root.descendants + ' comments. Counts may differ due to hidden or changing entries.' : '';
     const url = webLink(root.url);
-    page('start.xhtml',title,'<main id="post"><h1>' + title + '</h1><p>By ' + author +
+    page('start.xhtml',title,'<main><h1 id="post">' + title + '</h1><p>By ' + author +
         ' · ' + stamp.slice(0,10) + ' · ' + source(root.id) + '</p>' +
         (url ? '<p><a href="' + url + '">Linked story</a></p>' : '') + clean(root.text) +
         '<p>' + stats + '.' + warning + '</p><p>Public snapshot. Hidden replies may be absent. ' +
-        'Indentation stops at four levels.</p><a href="nav.xhtml">Contents</a></main>');
-    page('nav.xhtml','Contents','<nav epub:type="toc"><h1>Contents</h1><ol>' + toc.join('') + '</ol></nav>');
+        'Indentation stops at four levels.</p><a href="nav.xhtml#contents">Contents</a></main>');
+    page('nav.xhtml','Contents','<nav epub:type="toc"><h1 id="contents">Contents</h1><ol>' + toc.join('') + '</ol></nav>');
     const manifest = spine.map((file,i) => '<item id="p' + i + '" href="' + file +
         '" media-type="application/xhtml+xml"' + (file==='nav.xhtml' ? ' properties="nav"' : '') + '/>');
     files.set('book.opf','<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">' +
         '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">' +
         hn + root.id + '#' + stamp + '</dc:identifier><dc:title>' + title + '</dc:title>' +
         '<dc:creator>' + author + ' and Hacker News commenters</dc:creator><dc:language>en</dc:language>' +
+        '<meta property="rendition:layout">reflowable</meta>' +
         '<meta property="dcterms:modified">' + stamp + '</meta></metadata><manifest>' +
         '<item id="css" href="style.css" media-type="text/css"/>' + manifest.join('') +
         '</manifest><spine>' + spine.map((_,i) => '<itemref idref="p' + i + '"/>').join('') + '</spine></package>');
-    return {blob:archive(files),stats:stats+warning,preview:preview || clean(root.text) || 'No replies yet.'};
+    const issues = preflight(files);
+    const blob = issues.some(i=>i.level==='error') ? null : archive(files);
+    return {blob,issues,stats:stats+warning,preview:preview || clean(root.text) || 'No replies yet.'};
 }
 
 function step(number) {
@@ -429,14 +585,63 @@ function step(number) {
     });
 }
 
+const downloadHint = 'Download the EPUB, then upload it to Amazon or share the saved file with the Kindle app.';
+const shareHint = 'Choose Kindle in the share sheet and confirm there. If Kindle is missing, try More or download the EPUB.';
+
+function prepareExport(blob,name) {
+    $('download').href = fileURL = URL.createObjectURL(blob);
+    $('download').download = name;
+    try {
+        if (navigator.share && navigator.canShare) {
+            const file = new File([blob],name,{type:'application/epub+zip'});
+            if (navigator.canShare({files:[file]})) shareFile = file;
+        }
+    } catch {
+        // A blocked capability probe must leave the download usable.
+    }
+    $('share').hidden = !shareFile;
+    $('download').classList.toggle('primary',!shareFile);
+    $('exportNote').textContent = shareFile ? shareHint : downloadHint;
+    $('status').textContent = shareFile ? 'Ready to share or download.' : 'Ready to download.';
+}
+
+async function shareBook() {
+    const file = shareFile;
+    if (!file || $('share').disabled) return;
+    $('share').disabled = true;
+    try {
+        await navigator.share({files:[file]});
+        if (shareFile !== file) return;
+        step(3);
+        $('exportNote').textContent = 'Finish in the app you chose. Kindle delivery cannot be confirmed here.';
+    } catch (error) {
+        if (shareFile !== file) return;
+        if (error.name === 'AbortError') {
+            $('exportNote').textContent = 'Sharing canceled. You can share again or download the EPUB.';
+        } else {
+            $('download').classList.add('primary');
+            $('share').classList.remove('primary');
+            $('exportNote').textContent = 'Sharing was unavailable. ' + downloadHint;
+        }
+    } finally {
+        if (shareFile === file) $('share').disabled = false;
+    }
+}
+
 function reset() {
     step(1);
     active?.abort();
     active = null;
     if (fileURL) URL.revokeObjectURL(fileURL);
     fileURL = null;
+    shareFile = null;
+    $('share').disabled = false;
+    $('share').hidden = true;
+    $('share').classList.add('primary');
+    $('exportNote').textContent = '';
     $('download').removeAttribute('href');
     $('paper').replaceChildren();
+    $('checks').hidden = true;
     $('result').hidden = meter.hidden = true;
     $('status').textContent = '';
     $('status').setAttribute('role','status');
@@ -456,6 +661,8 @@ async function run() {
         const data = await fetchTree(id,control.signal);
         control.signal.throwIfAborted();
         const book = makeBook(data);
+        displayChecks(book.issues);
+        if (!book.blob) throw Error('EPUB build stopped. See the file and target details below.');
         $('paper').innerHTML = book.preview;
         for (const a of $('paper').querySelectorAll('a')) {
             const href = a.getAttribute('href');
@@ -469,12 +676,10 @@ async function run() {
         }
         $('title').textContent = data.root.title;
         $('stats').textContent = book.stats;
-        $('download').href = fileURL = URL.createObjectURL(book.blob);
-        $('download').download = 'HN-' + id + '.epub';
+        prepareExport(book.blob,'HN-' + id + '.epub');
         $('result').hidden = false;
         $('paper').scrollTop = 0;
         step(2);
-        $('status').textContent = 'Ready to download.';
     } catch (error) {
         if (!control.signal.aborted) {
             control.abort();
@@ -489,7 +694,11 @@ async function run() {
         }
     }
 }
-$('download').onclick = () => step(3);
+$('share').onclick = shareBook;
+$('download').onclick = () => {
+    step(3);
+    $('exportNote').textContent = downloadHint;
+};
 $('form').onsubmit = event => { event.preventDefault(); active ? reset() : run(); };
 $('form').onreset = reset;
 $('source').oninput = reset;
