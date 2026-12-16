@@ -4,7 +4,7 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const {test} = require('node:test');
 const {JSDOM} = require('jsdom');
-const source = fs.readFileSync(process.env.HN_TOOL || path.join(__dirname,'../hn-to-epub.html'),'utf8');
+const source = fs.readFileSync(process.env.HN_TOOL || path.join(__dirname,'../url-to-epub.html'),'utf8');
 const dom = new JSDOM(source,{runScripts:'outside-only',url:'https://example.org/'});
 const w = dom.window;
 Object.assign(w,{Blob,TextEncoder,AbortSignal,AbortController});
@@ -219,5 +219,58 @@ if (process.argv[2] !== 'audit') {
         app.reset();
         assert.equal(el('share').hidden,true);
         assert.ok(!el('download').hasAttribute('href'));
+    });
+}
+
+if (process.argv[2] !== 'audit' && !process.env.HN_TOOL) {
+    const volume = w.Function(code + `
+        let files;
+        archive = entries => { files = new Map(entries); return true; };
+        return {parseSource,readLetters,build(data) {
+            const result = makeLetters(data);
+            return {...result,files};
+        }};
+    `)();
+    function collection() {
+        const keys = ['intro','a','b','c','d','e','f','g'];
+        const person = k=>"['"+k+"','"+k+"','Biography']";
+        const refs = Object.fromEntries(Array.from({length:28},(_,i)=>[i+1,'Note '+(i+1)]));
+        const essays = Object.fromEntries(keys.map(k=>[k,[['p','R&amp;D <em>text</em>']]]));
+        essays.a.push(['p',Object.keys(refs).map(n=>'<sup>'+n+'</sup>').join(' ')]);
+        return '<script type="application/json" id="content">'+JSON.stringify({essays,refs})+'</script>'+
+            'const L=['+keys.map(k=>"{k:'"+k+"',slug:'"+k+"',t:'Title',a:'"+k+"',ed:'editor'}").join(',\n')+'];'+
+            'const BIO={'+keys.map(k=>k+':'+person(k)).join(',\n')+'};'+
+            'const EDS=['+keys.slice(0,5).map(person).join(',\n')+'];'+
+            'function ack(){<p style="a">Acknowledgement</p><p style="b">Thanks</p>\n}';
+    }
+    test('section links select the whole volume and unsupported URLs are rejected',()=>{
+        assert.equal(volume.parseSource('https://lettersfromayoungtechnologist.com/#introduction').kind,'letters');
+        assert.equal(volume.parseSource('50890747').kind,'hn');
+        assert.throws(()=>volume.parseSource('https://lettersfromayoungtechnologist.com.example.org/'));
+    });
+    test('collection includes every essay, notes, credits and escaped ampersands',()=>{
+        const data = volume.readLetters(collection());
+        data.chapters[1].person.bio = '<a href="https://example.org/">Blog</a> <a href="javascript:bad()">Bad</a>';
+        const images = data.chapters.map(c=>[c.person.image,new Uint8Array([255,216])]);
+        const {files,issues} = volume.build({...data,images});
+        assert.ok(!issues.some(i=>i.level==='error'));
+        assert.match(files.get('intro.xhtml'),/R&amp;D <em>text<\/em>/);
+        assert.equal(files.get('nav.xhtml').match(/<li>/g).length,10);
+        assert.match(files.get('a.xhtml'),/href="#r28"/);
+        assert.ok(files.get('a.xhtml').includes('<a href="https://example.org/">Blog</a>'));
+        assert.ok(!files.get('a.xhtml').includes('<a href="javascript:'));
+        assert.match(files.get('credits.xhtml'),/Acknowledgement/);
+        files.delete('g.jpg');
+        assert.ok(tool.check(files).some(i=>i.code==='IMAGE_TARGET'));
+    });
+    test('incomplete collection data stops the export',()=>{
+        assert.throws(()=>volume.readLetters(collection().replace('"intro":','"other":')));
+        const data = volume.readLetters(collection().replace('"28":"Note 28"','"29":"Note 29"'));
+        assert.throws(()=>volume.build({...data,images:[]}),/note 28/);
+    });
+    test('TOC byline outside a link is invalid',()=>{
+        const {files} = tool.build(fixture());
+        files.set('nav.xhtml',files.get('nav.xhtml').replace('</a></li>','</a> · Author</li>'));
+        assert.ok(tool.check(files).some(i=>i.code==='TOC_ENTRY'));
     });
 }
