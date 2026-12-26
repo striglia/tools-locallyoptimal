@@ -28,6 +28,27 @@ HN_TOOL="$base" node --test --test-name-pattern='warnings allow|reader defaults'
 Those tests fail because the old export sets body typography and permits an
 injected broken link. Neither finding demonstrates the cause of E016.
 
+## Cover checks
+
+The jsdom suite stubs canvas encoding and image decoding. It checks both
+sources, the shared JPEG reference in the manifest and metadata, and replacement
+of the image without changing the markup or reading order. The title page
+remains first in the spine. Kindle can use the package cover directly.
+
+In a browser, build both examples and check the preview. Try **New design**,
+**Use image…** with a portrait JPEG, PNG or WebP, then **Reset cover**. Changing
+the cover should never refetch the source. A bad image should leave the last
+good download available. Check the actual file with these commands.
+
+```sh
+unzip -p book.epub cover.jpg > preview.jpg
+epubcheck book.epub
+```
+
+Compare the extracted JPEG with the preview. On a device with file sharing,
+check that Share sends the same book as Download. Check the library thumbnail
+after downloading the converted document in Kindle.
+
 ## Conversion experiment
 
 | File | Entries | Contents backlinks | Previewer 4.0.6 |

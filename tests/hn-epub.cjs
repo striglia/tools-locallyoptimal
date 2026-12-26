@@ -147,7 +147,7 @@ if (process.argv[2] === 'audit') {
 }
 
 if (process.argv[2] !== 'audit') {
-    async function page(canShare,share) {
+    async function page(canShare,share,overrides='') {
         const win = new JSDOM(source,{runScripts:'outside-only',url:'https://example.org/'}).window;
         const {items} = fixture();
         let blob;
@@ -156,12 +156,12 @@ if (process.argv[2] !== 'audit') {
         Object.assign(win.navigator,{canShare,share});
         win.URL.createObjectURL = data=>{ blob=data; return 'blob:fixture'; };
         win.URL.revokeObjectURL = ()=>{};
-        const app = win.Function(code+'\nreturn {run,reset};')();
+        const app = win.Function(code+'\n'+overrides+'\nreturn {run,reset,changeCover:typeof changeCover==="function"?changeCover:null};')();
         const el = id=>win.document.getElementById(id);
         el('source').value='1';
         await app.run();
         assert.equal(el('result').hidden,false);
-        return {app,el,blob,step:()=>win.document.querySelector('[aria-current]').textContent[0]};
+        return {app,el,get blob(){return blob;},step:()=>win.document.querySelector('[aria-current]').textContent[0]};
     }
     test('share only the exact download file on tap',async()=>{
         let probe, sent;
@@ -220,6 +220,38 @@ if (process.argv[2] !== 'audit') {
         assert.equal(el('share').hidden,true);
         assert.ok(!el('download').hasAttribute('href'));
     });
+    if (!process.env.HN_TOOL) test('cover edits and sharing use one file and ignore stale image decodes',async()=>{
+        let shared, endShare, decode;
+        const first = 'data:image/jpeg;base64,/9j/4AAC/9k=';
+        const second = 'data:image/jpeg;base64,/9j/4QAC/9k=';
+        const view = await page(()=>true,({files})=>new Promise(done=>{
+            shared=files[0]; endShare=done;
+        }),`drawCover = (_,variant)=>variant ? '${second}' : '${first}';
+            imageCover = file=>file;`);
+        const {el,app} = view;
+        const initial = view.blob;
+        assert.equal(el('coverPreview').src,first);
+        await el('nextCover').onclick();
+        assert.equal(el('coverPreview').src,second);
+        assert.notDeepEqual(await view.blob.arrayBuffer(),await initial.arrayBuffer());
+        const pendingShare = el('share').onclick();
+        assert.ok(el('chooseCover').disabled);
+        assert.deepEqual(await shared.arrayBuffer(),await view.blob.arrayBuffer());
+        endShare();
+        await pendingShare;
+        await el('resetCover').onclick();
+        assert.equal(view.blob,initial);
+        const pending = app.changeCover('image',new Promise(done=>{decode=done;}));
+        assert.ok(el('share').disabled);
+        assert.ok(!el('download').hasAttribute('href'));
+        await app.run();
+        const rebuilt = view.blob;
+        decode(second);
+        await pending;
+        assert.equal(view.blob,rebuilt);
+        assert.equal(el('coverPreview').src,first);
+        assert.ok(!el('share').disabled);
+    });
 }
 
 if (process.argv[2] !== 'audit' && !process.env.HN_TOOL) {
@@ -242,6 +274,51 @@ if (process.argv[2] !== 'audit' && !process.env.HN_TOOL) {
             'const BIO={'+keys.map(k=>k+':'+person(k)).join(',\n')+'};'+
             'const EDS=['+keys.slice(0,5).map(person).join(',\n')+'];'+
             'function ack(){<p style="a">Acknowledgement</p><p style="b">Thanks</p>\n}';
+    }
+    // jsdom has no canvas. Stub just the renderer, keeping the JPEG decoding,
+    // publication metadata and preflight on the same path as browser builds.
+    const jpeg = Buffer.from([0xff,0xd8,0xff,0xe0,0,2,0xff,0xd9]);
+    const asJPEG = bytes => 'data:image/jpeg;base64,'+bytes.toString('base64');
+    const covered = w.Function('dataURL',code + `
+        drawCover = () => dataURL;
+        archive = entries => new Map(entries);
+        return data => data.root ? makeBook(data) : makeLetters(data);
+    `)(asJPEG(jpeg));
+
+    for (const kind of ['discussion','collection']) {
+        test(kind+' embeds a single JPEG cover without changing the opening page',()=>{
+            const data = kind==='discussion' ? fixture() : volume.readLetters(collection());
+            if (data.chapters) data.images = data.chapters.map(c=>[c.person.image,new Uint8Array([255,216])]);
+            const {blob:files,issues,withCover} = covered(data);
+            assert.ok(!issues.some(i=>i.level==='error'));
+            const opf = new w.DOMParser().parseFromString(files.get('book.opf'),'application/xml');
+            const covers = opf.querySelectorAll('manifest > item[properties~="cover-image"]');
+            const legacy = opf.querySelectorAll('metadata > meta[name="cover"]');
+            assert.equal(covers.length,1);
+            assert.equal(legacy.length,1);
+            assert.ok(covers[0].id);
+            assert.equal(legacy[0].getAttribute('content'),covers[0].id);
+            assert.equal(covers[0].getAttribute('href'),'cover.jpg');
+            assert.equal(covers[0].getAttribute('media-type'),'image/jpeg');
+            assert.equal(opf.querySelectorAll('item[href="cover.jpg"]').length,1);
+            assert.deepEqual(Buffer.from(files.get('cover.jpg')),jpeg);
+            const first = opf.querySelector('spine > itemref').getAttribute('idref');
+            assert.equal(opf.getElementById(first).getAttribute('href'),'start.xhtml');
+            for (const [name,text] of files) if (name.endsWith('.xhtml')) assert.doesNotMatch(text,/cover\.jpg/);
+            for (const [name,bytes] of data.images || []) assert.deepEqual(files.get(name),bytes);
+
+            const custom = Buffer.from(jpeg);
+            custom[3] = 0xe1;
+            const updated = withCover(asJPEG(custom));
+            assert.deepEqual(Buffer.from(updated.get('cover.jpg')),custom);
+            assert.deepEqual(Buffer.from(files.get('cover.jpg')),jpeg);
+            assert.equal(updated.size,files.size);
+            for (const [name,value] of files) if (name!=='cover.jpg') assert.deepEqual(updated.get(name),value);
+
+            legacy[0].setAttribute('content','missing');
+            files.set('book.opf',new w.XMLSerializer().serializeToString(opf));
+            assert.ok(tool.check(files).some(i=>i.code==='COVER' && i.level==='error'));
+        });
     }
     test('section links select the whole volume and unsupported URLs are rejected',()=>{
         assert.equal(volume.parseSource('https://lettersfromayoungtechnologist.com/#introduction').kind,'letters');
