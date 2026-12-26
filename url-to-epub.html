@@ -897,8 +897,9 @@ async function readLetterPages(get) {
         }
         const slug = letterSlugs[i];
         const t = requirePart(article.querySelector('h1')?.firstChild?.textContent.trim());
+        const ack = article.querySelector('.ack');
         return {k:i?'letter'+i:'intro',slug,t,sub:article.querySelector('h1 span')?.textContent.trim(),
-            a:person.name,person,ed,blocks,ack:article.querySelector('.ack')?.textContent.trim()};
+            a:person.name,person,ed,blocks,ack:ack ? inline(ack).trim() : ''};
     });
     requirePart(Object.keys(refs).length===28 && new Set(chapters.map(c=>c.t)).size===8);
     return {chapters,board,credits,refs};
