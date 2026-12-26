@@ -96,20 +96,30 @@ body:has(.expanded) { overflow:hidden }
     max-width:calc(100% - 28px); pointer-events:none; font-weight:550 }
 .expanded #expandedStatus { display:block }
 #expandedStatus.problem { color:var(--alert) }
-#detail,#notice { position:absolute; bottom:14px; left:14px; width:min(340px,calc(100% - 86px)); padding:15px; font-size:14px }
+#detail,#notice,#verify { position:absolute; bottom:14px; left:14px; width:min(340px,calc(100% - 86px)); padding:15px; font-size:14px }
 #notice { width:auto; max-width:calc(100% - 86px); padding:10px 14px }
-#detail { max-height:52%; overflow-y:auto; overscroll-behavior:contain }
+#detail { max-height:55%; overflow-y:auto; overscroll-behavior:contain }
 #detail h3 { font-size:17px; margin:0; letter-spacing:-.01em; overflow-wrap:anywhere }
 #close { position:absolute; top:4px; right:4px; width:40px }
 #detail h3,#detailCount { padding-right:29px }
 #detailCount { color:var(--alert); font-weight:600; margin-top:1px }
+#scope,#verifyHelp,#guide { font-size:13px; color:var(--muted); margin:5px 0 0; line-height:1.35 }
+#detail:not([hidden]) ~ #verify,#notice:not([hidden]) ~ #verify { display:none }
+#verify .row { flex-wrap:wrap; justify-content:flex-start; margin-top:7px; gap:4px 14px; font-size:13px }
+#verify .external,#copyAddress { min-height:40px }
+#copyAddress { border:1px solid var(--line); padding:0 9px }
 dl { margin:10px 0 0; display:grid; grid-template-columns:auto 1fr; gap:5px 12px; font-size:13px }
 dd { margin:0; text-align:right; font-weight:550; overflow-wrap:anywhere }
-.map-foot { padding:14px 0; font-size:13px; flex-wrap:wrap; gap:10px }
-.group { justify-content:start; gap:18px }
+.map-foot { padding:12px 0; font-size:13px; flex-wrap:wrap; gap:7px 12px }
+.group { justify-content:start; gap:6px 16px; flex-wrap:wrap }
 .key { display:flex; gap:6px; align-items:center }
 .key::before { content:""; display:block; width:10px; height:10px; background:var(--pin); border-radius:50% }
-.area::before { background:color-mix(in srgb,var(--pin) 19%,transparent); border:1.5px solid var(--pin); border-radius:3px }
+.single::before { background:none; border:2.5px solid var(--pin); width:8px; height:8px }
+#unknownKey::before { background:var(--muted) }
+#guide { flex-basis:100%; margin:0 }
+#shadeGuide { display:block; margin-top:3px }
+#guide .ramp { display:inline-block; width:38px; height:10px; margin-right:5px; border-radius:2px;
+    background:linear-gradient(90deg,color-mix(in srgb,var(--pin) 12%,transparent),color-mix(in srgb,var(--pin) 53%,transparent)) }
 #incidents button { display:grid; grid-template-columns:1.3fr 1fr 1fr auto; gap:12px; width:100%; text-align:left;
     padding:13px 8px; font-size:14px; border-top:1px solid var(--line); border-radius:0; overflow-wrap:anywhere }
 #incidents strong { font-weight:600 }
@@ -131,7 +141,7 @@ summary { cursor:pointer; text-align:right }
     #find { left:10px; top:10px; width:min(320px,calc(100% - 74px)) }
     #expand { top:10px; right:10px }
     .controls { bottom:10px; right:10px }
-    #detail,#notice { bottom:10px; left:10px; padding:11px; width:calc(100% - 74px) }
+    #detail,#notice,#verify { bottom:10px; left:10px; padding:11px; width:calc(100% - 74px) }
     .map-foot,.note,footer { font-size:13px }
     .group { gap:12px }
     #incidents button { grid-template-columns:1fr auto; gap:6px 10px; padding:12px 2px }
@@ -140,13 +150,20 @@ summary { cursor:pointer; text-align:right }
     #incidents small { font-size:13px; display:inline; margin-left:3px }
     #incidents svg { grid-column:2; grid-row:1/4; justify-self:end }
     #incidents .location,#incidents .activity,#incidents .restore { grid-column:1 }
-    #detail { max-height:51% }
+    #detail { max-height:56% }
     dl { gap:4px 9px }
 }
 @media (max-width:365px) {
     h1 { font-size:22px }
     #search::placeholder { font-size:12px }
     .map-foot { font-size:12px }
+    #verify .row { gap:2px 8px; font-size:12px }
+    #copyAddress { padding:0 5px }
+    #detail { padding:9px; max-height:56% }
+    #detail h3 { font-size:15px; line-height:1.25 }
+    #detailCount { font-size:13px }
+    #scope { font-size:12px; margin-top:3px }
+    dl { margin-top:7px; font-size:12px; gap:2px 6px }
 }
 </style>
 </head>
@@ -189,22 +206,33 @@ summary { cursor:pointer; text-align:right }
     <div id="expandedStatus" class="float" role="status"></div>
     <div id="detail" class="float" hidden aria-live="polite">
         <button id="close" aria-label="Close outage details"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
-        <h3 id="place"></h3><div id="detailCount"></div><dl id="facts"></dl>
+        <h3 id="place"></h3><div id="detailCount"></div><p id="scope"></p><dl id="facts"></dl>
     </div>
     <div id="notice" class="float" role="status" hidden></div>
+    <div id="verify" class="float" hidden>
+        <strong id="verifyTitle">Approximate block</strong>
+        <p id="verifyHelp">Enter your address at PG&amp;E to check power. Your search stays here.</p>
+        <div class="row">
+            <button id="copyAddress" aria-live="polite">Copy address</button>
+            <a class="external" href="https://pgealerts.alerts.pge.com/" target="_blank" rel="noopener noreferrer">Check at PG&amp;E<svg viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+        </div>
+    </div>
 </section>
 <div class="map-foot">
-    <div class="group"><span class="key">Outage</span><span class="key area">Approx. area</span></div>
-    <a class="external" href="https://outages.alerts.pge.com/" target="_blank" rel="noopener noreferrer">Check or report at PG&amp;E<svg viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+    <div class="group"><span class="key single">1 customer</span><span class="key">2+ customers</span><span class="key" id="unknownKey" hidden>Count unknown</span></div>
+    <a class="external" href="https://pgealerts.alerts.pge.com/" target="_blank" rel="noopener noreferrer">Check at PG&amp;E<svg viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+    <p id="guide">Locations and boundaries are approximate. <span id="shadeGuide" hidden><span class="ramp"></span>Darker areas have more estimated affected customers per street address. Dashed outlines mean the comparison is unavailable.</span></p>
 </div>
 <section id="incidents" aria-label="Reported outages, largest first"></section>
-<p class="note">Checks PG&amp;E every five minutes while open. Reports may be delayed and boundaries are approximate. Only PG&amp;E can confirm service at a specific address.</p>
+<p class="note">Checks PG&amp;E every five minutes while open. Reports can be delayed. Only PG&amp;E can confirm service at a specific address.</p>
 </main>
 <footer>
     <a href="index.html">← Back to tools</a>
     <details><summary>Sources &amp; privacy</summary>
         <p>This independent map checks <a href="https://ags.pge.esriemcs.com/arcgis/rest/services/43/outages/MapServer">PG&amp;E’s outage map</a> for San Francisco. If a report fails to load, it uses <a href="https://data.ca.gov/@california-office-of-emergency-services/statewide-power-outages-public-view">Cal OES</a>, which refreshes about every 15 minutes.</p>
         <p>All times are Pacific. “Checked” shows when this page reached PG&amp;E. Each outage’s last update and crew status come from PG&amp;E when available. Cal OES supplies a statewide feed timestamp instead.</p>
+        <p>Outage counts come from the reports. Customer counts are estimates. A ring marks the general area of a single customer’s outage. The exact address is unknown.</p>
+        <p>For larger outages, we send the public boundary to <a href="https://data.sf.gov/d/3mea-di5p">DataSF</a> to count street addresses inside it. Darker areas have more estimated affected customers per address. This is a rough comparison. Apartments can share an address and some buildings inside the outline may have power. We skip shading when the counts cannot be compared.</p>
         <p>Search and location matching run on your device. Selecting a neighborhood adds it to the page link so you can bookmark it. This page sends no address or GPS coordinates to either outage service. Address pins estimate the block from street ranges. The most recent outage snapshot is cached on your device.</p>
         <p>Map data from <a href="https://data.sf.gov/d/3psu-pn9h">SF Public Works</a> and DataSF
             (<a href="https://data.sf.gov/d/j2bu-swwd">neighborhoods</a>, <a href="https://data.sf.gov/d/txuc-3kzm">shoreline</a>,
@@ -466,11 +494,19 @@ function paint() {
         ctx.stroke();
     }
     for (const outage of outages) {
+        if (!outage.paths.length) continue;
         ctx.lineWidth=(selected===outage.id ? 2.6 : 1.6)/zoom;
         ctx.fillStyle=ctx.strokeStyle=colors('pin');
+        // Selection changes the stroke, never the estimated impact.
+        const alpha=shadeFor(outage);
+        ctx.setLineDash(alpha ? [] : [5/zoom,4/zoom]);
         for (const path of outage.paths) {
-            ctx.globalAlpha=selected===outage.id ? .32 : .19;
-            ctx.fill(path,'evenodd'); ctx.globalAlpha=1; ctx.stroke(path);
+            if (alpha) {
+                ctx.globalAlpha=alpha;
+                ctx.fill(path,'evenodd');
+                ctx.globalAlpha=1;
+            }
+            ctx.stroke(path);
         }
     }
     ctx.restore();
@@ -480,22 +516,34 @@ function paint() {
         dot(target.point,overlaps?16:7,'#0877ed');
     }
     for (const o of [...outages].reverse()) {
-        if (o.id!==selected) dot(o.point,radius(o),colors('pin'));
+        if (o.id!==selected) marker(o);
     }
     const active=outages.find(o => o.id===selected);
-    if (active) dot(active.point,radius(active)+2,colors('pin'));
+    if (active) marker(active,2);
     const ft=[10560,5280,2640,1000,500,200,100,50,20].find(n => n*.3048*zoom<=90) || 20;
     $('scale').textContent=ft>=5280 ? ft/5280+' mi' : ft===2640 ? '½ mi' : ft+' ft';
     $('scale').style.width=(ft*.3048*zoom)+'px';
 }
-function radius(o) { return o.customers>=1000 ? 12 : o.customers>=100 ? 10 : 7; }
-function dot(point,r,color) {
+function shadeFor(o) {
+    if (!(o.customers>1 && o.addressCount>=o.customers)) return 0;
+    return .08+.45*Math.sqrt(o.customers/o.addressCount);
+}
+function marker(o,extra=0) {
+    const radius=o.customers>=1000 ? 12 : o.customers>=100 ? 10 : 7;
+    dot(o.point,radius+extra,colors(o.customers>0?'pin':'muted'),o.customers===1);
+}
+function dot(point,r,color,hollow=false) {
     const [x,y]=screen(point);
     ctx.save();
     ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2);
     ctx.shadowColor='#15344566'; ctx.shadowBlur=5*dpr; ctx.shadowOffsetY=dpr;
-    ctx.fillStyle=color; ctx.fill();
-    ctx.shadowColor='transparent'; ctx.lineWidth=2.5; ctx.strokeStyle='white'; ctx.stroke();
+    if (hollow) {
+        ctx.lineWidth=6; ctx.strokeStyle=colors('bg'); ctx.stroke();
+        ctx.shadowColor='transparent'; ctx.lineWidth=3.5; ctx.strokeStyle=color; ctx.stroke();
+    } else {
+        ctx.fillStyle=color; ctx.fill();
+        ctx.shadowColor='transparent'; ctx.lineWidth=2.5; ctx.strokeStyle='white'; ctx.stroke();
+    }
     ctx.restore();
 }
 
@@ -639,22 +687,43 @@ function openNeighborhood() {
     const place=places.find(p=>'#'+slug(p)===location.hash);
     if (!place) { if (!location.hash) reset(); return; }
     closeDetail();
-    search.value=place.name; target=place;
+    search.value=place.name; setTarget(place);
     showView(place.point,Math.min(w,h)/2200);
 }
+function setTarget(next) {
+    target=next;
+    $('verify').hidden=!next?.pin;
+    $('verifyTitle').textContent=next?.name?'Approximate block':'Your location';
+    $('copyAddress').hidden=!next?.name;
+    $('copyAddress').textContent='Copy address';
+}
+$('copyAddress').onclick=async ()=>{
+    const current=target;
+    if (!current?.pin || !current.name) return;
+    try {
+        await navigator.clipboard.writeText(current.name+', San Francisco, CA');
+        if (current===target) $('copyAddress').textContent='Copied';
+    } catch {
+        if (current===target) {
+            search.focus();
+            search.select();
+            popover(false);
+            notice('Copy the selected address from the search box.');
+        }
+    }
+};
 function choose(i) {
     if (!options[i]) return;
-    target=options[i];
+    setTarget(options[i]);
     setNeighborhood(target.hint==='Neighborhood' ? target : null);
     search.value=target.name;
     popover(false); search.blur(); closeDetail();
     showView(target.point,target.z);
-    if (target.pin) notice('Approximate block · Check service with PG&E');
 }
 function suggest() {
     if (!search.value.trim()) {
         popover(false);
-        if (target) {target=null; setNeighborhood(null); paintSoon();}
+        if (target) {setTarget(null); setNeighborhood(null); paintSoon();}
         return;
     }
     options=suggestions(search.value);
@@ -674,7 +743,12 @@ function suggest() {
     });
     popover(true); highlight(0);
 }
-search.oninput=suggest;
+search.oninput=()=>{
+    if (target && target.name!==search.value) {
+        setTarget(null); setNeighborhood(null); paintSoon();
+    }
+    suggest();
+};
 search.onfocus=() => { if (search.value) { search.select(); suggest(); } };
 search.onkeydown=e => {
     if (e.key==='Escape') { popover(false); search.blur(); e.stopPropagation(); }
@@ -697,7 +771,7 @@ function closeDetail() {
     selected=null; $('detail').hidden=true; notice(''); paintSoon();
 }
 function reset() {
-    closeDetail(); target=null; search.value=''; setNeighborhood(null); popover(false); showView(home,minZoom);
+    closeDetail(); setTarget(null); search.value=''; setNeighborhood(null); popover(false); showView(home,minZoom);
 }
 $('city').onclick=reset;
 $('locate').onclick=() => {
@@ -711,7 +785,7 @@ $('locate').onclick=() => {
         if (!geography.land.some(p=>testCtx.isPointInPath(p,...point,'evenodd'))) {
             return notice('Outside San Francisco. Try a city address.');
         }
-        search.value=''; setNeighborhood(null); target={point,pin:true};
+        search.value=''; setNeighborhood(null); setTarget({point,pin:true});
         notice(''); showView(point,.72);
     },() => {
         $('locate').disabled=false;
@@ -813,7 +887,7 @@ function eta(ms) {
     return ms<Date.now() ? 'Estimate passed' : time(ms);
 }
 function count(n,what) { return n.toLocaleString('en-US')+' '+what+(n===1?'':'s'); }
-const customers=n=>n==null?'Customer count unknown':count(n,'customer');
+const customers=n=>n==null?'Customer count unknown':'Est. '+count(n,'customer');
 const crewLabels=new Map([
     ['Awaiting T-Man','Awaiting technician'], ['T-Man Enroute','Technician en route'],
     ['T-Man On Site','Technician on site'], ['Awaiting Crew','Awaiting crew'],
@@ -850,7 +924,7 @@ function parseIncidents(reports) {
                 continue;
             }
             unique.set(id,{
-                id, point, customers:Number.isFinite(n) && n>=0 ? n : null,
+                id, point, customers:Number.isSafeInteger(n) && n>0 ? n : null,
                 start:direct ? p.OUTAGE_START : p.StartDate,
                 estimate:direct ? p.CURRENT_ETOR : p.EstimatedRestoreDate,
                 cause:direct ? p.OUTAGE_CAUSE : p.Cause,
@@ -883,7 +957,7 @@ async function getSnapshot(pending) {
     }
 }
 function attachAreas(items,{layer,features}) {
-    const byId=new Map(items.filter(o=>o.areaLayer===layer).map(o=>[o.id,o]));
+    const byId=new Map(items.filter(o=>o.customers!==1 && o.areaLayer===layer).map(o=>[o.id,o]));
     for (const {properties:p,geometry:g} of features) {
         const item=byId.get(String(layer===1?p?.IncidentId:p?.OUTAGE_ID));
         if (!item) continue;
@@ -897,13 +971,86 @@ function attachAreas(items,{layer,features}) {
         }
     }
 }
+// DataSF returns one aggregate for the whole public footprint, including
+// disconnected parts and holes. Search text and user locations never enter it.
+function addressQuery(shapes) {
+    const group=items=>'('+items.join(',')+')';
+    const parts=[];
+    for (const polygon of shapes) {
+        const rings=[];
+        for (const ring of polygon) {
+            const points=[];
+            for (const [x,y] of ring) {
+                // A city-only denominator is misleading for cross-border outages.
+                if (!geography.land.some(path=>testCtx.isPointInPath(path,x,y,'evenodd'))) return null;
+                points.push((x/88000-122.53).toFixed(5)+' '+(37.84-y/111000).toFixed(5));
+            }
+            if (points[0]!==points.at(-1)) return null;
+            rings.push(group(points));
+        }
+        parts.push(group(rings));
+    }
+    const params=new URLSearchParams({
+        $select:'count(*) as n',
+        $where:"within_polygon(point, 'MULTIPOLYGON"+group(parts)+"')"
+    });
+    const url='https://data.sf.gov/resource/3mea-di5p.json?'+params;
+    // Avoid truncating complex boundaries to fit a GET request.
+    return url.length<=7900 ? url : null;
+}
+const addressCache=new Map();
+async function countAddresses(shapes) {
+    const url=addressQuery(shapes);
+    if (!url) return null;
+    const cached=addressCache.get(url);
+    if (cached && Date.now()-cached.time<86400000) return cached.n;
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),12000);
+    try {
+        const res=await fetch(url,{credentials:'omit',referrerPolicy:'no-referrer',signal:controller.signal});
+        if (!res.ok) return null;
+        const data=await res.json();
+        if (!Array.isArray(data) || data.length!==1 || typeof data[0]?.n!=='string' || !/^\d+$/.test(data[0].n)) return null;
+        const n=Number(data[0].n);
+        if (!Number.isSafeInteger(n)) return null;
+        if (addressCache.size>=100) addressCache.delete(addressCache.keys().next().value);
+        addressCache.set(url,{time:Date.now(),n});
+        return n;
+    } finally { clearTimeout(timeout); }
+}
+async function estimateImpact(data) {
+    // Counts are optional. Limit concurrent requests and ignore late replies
+    // if a new report has replaced the incident, even when the IDs match.
+    const queue=outages.filter(o=>o.customers>1 && o.paths.length);
+    async function worker() {
+        while (snapshot===data && queue.length) {
+            const o=queue.shift();
+            let n=null;
+            try { n=await countAddresses(o.shapes); } catch {}
+            if (snapshot!==data) return;
+            o.addressCount=n;
+            data.items.find(item=>item.id===o.id).addressCount=n;
+            if (selected===o.id) describeArea(o);
+            paintSoon();
+        }
+    }
+    await Promise.all(Array.from({length:Math.min(3,queue.length)},worker));
+    if (snapshot===data) remember();
+}
 function remember() {
     try { localStorage.setItem(cacheKey,JSON.stringify(snapshot)); } catch {}
 }
 function showSnapshot(data) {
-    const parsed=data.items.map(o=>({...o, paths:o.shapes.map(pathOf),place:districtAt(o.point)}));
+    const parsed=data.items.map(o=>{
+        // Prior saved reports can include single-customer shapes. Suppress
+        // both the rendering and the invisible polygon hit target.
+        const shapes=o.customers===1?[]:o.shapes;
+        return {...o, shapes, paths:shapes.map(pathOf),place:districtAt(o.point)};
+    });
     outages=parsed;
     snapshot=data;
+    $('unknownKey').hidden=!outages.some(o=>!o.customers);
+    $('shadeGuide').hidden=!outages.some(o=>o.paths.length);
     if (selected && !outages.some(o=>o.id===selected)) closeDetail();
     renderStatus();
     paintSoon();
@@ -921,7 +1068,7 @@ function renderStatus() {
     } else {
         const n=outages.length, known=outages.every(o=>o.customers!==null);
         const total=outages.reduce((sum,o)=>sum+(o.customers||0),0);
-        summary.textContent=n ? count(n,'outage')+(known?' · '+customers(total)+' affected':'') :
+        summary.textContent=n ? count(n,'outage')+(known?' · '+customers(total):'') :
             old ? 'Current outage status unknown' : 'No outages reported';
         summary.style.setProperty('--dot',old || backup?'var(--alert)':n?'var(--pin)':'var(--ok)');
         stamp.textContent=(backup?'Cal OES backup':'PG&E')+' · '+
@@ -968,12 +1115,25 @@ function renderStatus() {
         if (selected===o.id) detailsFor(o);
     }
 }
+function describeArea(o) {
+    let label;
+    if (o.customers===1) label='Approximate location. Exact address unknown.';
+    else if (!o.paths.length) label='Approximate location. No boundary available.';
+    else if (shadeFor(o)) label='About '+o.addressCount.toLocaleString('en-US')+
+        ' street addresses in the outline. Some may have power.';
+    else if (o.addressCount>0) label='More customers than mapped addresses. Several customers can share one address.';
+    else if (o.customers>1 && o.addressCount===undefined && !failed && !snapshot.areaError)
+        label='Approximate area. Checking the number of street addresses…';
+    else label='Approximate area. Too little data to estimate how widespread the outage is.';
+    $('scope').textContent=label;
+}
 function detailsFor(o) {
     const causes={'EMERG REPAIRS':'Emergency repairs', 'TREE CONTACT':'Tree contact', 'BRKN POLE':'Broken pole',
         'REPLCE TXFMR':'Transformer replacement','REPAIR WIRE DWN':'Downed wire repair',
         'DAMGE UG CABLE':'Underground cable damage', 'PATROLLING':'Investigating', 'STORM':'Storm'};
     $('place').textContent=o.place;
     $('detailCount').textContent=customers(o.customers)+(o.psps?' · Public safety shutoff':o.planned?' · Planned':'');
+    describeArea(o);
     const facts=$('facts');
     facts.replaceChildren();
     const rows=[['Started',time(o.start)],['Est. restoration',eta(o.estimate)]];
@@ -991,13 +1151,16 @@ function detailsFor(o) {
 function selectIncident(o) {
     selected=o.id;
     notice(''); detailsFor(o);
-    const points=o.shapes.flat(2);
-    let z=.7;
-    for (const [x,y] of points) {
-        z=Math.min(z,(w*.36)/Math.abs(x-o.point[0]),(h*.21)/Math.abs(y-o.point[1]));
+    // On narrow screens, fit the footprint between search and the details card.
+    const top=68+$('expandedStatus').offsetHeight;
+    const bottom=h-(w<760 ? $('detail').offsetHeight+20 : 18);
+    const halfHeight=Math.max(32,(bottom-top)/2-10);
+    let z=o.customers===1 ? .34 : .7;
+    for (const [x,y] of o.shapes.flat(2)) {
+        z=Math.min(z,(w*.36)/Math.abs(x-o.point[0]),halfHeight/Math.abs(y-o.point[1]));
     }
     z=Math.max(z,minZoom);
-    showView([o.point[0],o.point[1]+(h<600?58:26)/z],z);
+    showView([o.point[0],o.point[1]+(h-bottom-top)/(2*z)],z);
     if (!frame.classList.contains('expanded')) frame.scrollIntoView({block:'nearest'});
 }
 $('close').onclick=closeDetail;
@@ -1013,7 +1176,7 @@ async function refresh(pending) {
         remember();
         // Geometry is optional. A failed area query must never replace a
         // complete direct report with older backup data.
-        const layers=new Set(data.items.map(o=>o.areaLayer).filter(Boolean));
+        const layers=new Set(data.items.filter(o=>o.customers!==1).map(o=>o.areaLayer).filter(Boolean));
         if (layers.size) {
             await Promise.all([...layers].map(async layer=>{
                 try {
@@ -1023,6 +1186,7 @@ async function refresh(pending) {
             }));
             showSnapshot(data);
             remember();
+            if (!data.areaError) estimateImpact(data);
         }
     } catch {
         failed=true; renderStatus();
