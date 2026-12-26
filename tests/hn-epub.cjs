@@ -258,7 +258,7 @@ if (process.argv[2] !== 'audit' && !process.env.HN_TOOL) {
     const volume = w.Function(code + `
         let files;
         archive = entries => { files = new Map(entries); return true; };
-        return {parseSource,readLetters,build(data) {
+        return {parseSource,readLetters,readLetterPages,build(data) {
             const result = makeLetters(data);
             return {...result,files};
         }};
@@ -322,8 +322,58 @@ if (process.argv[2] !== 'audit' && !process.env.HN_TOOL) {
     }
     test('section links select the whole volume and unsupported URLs are rejected',()=>{
         assert.equal(volume.parseSource('https://lettersfromayoungtechnologist.com/#introduction').kind,'letters');
+        assert.equal(volume.parseSource('https://lettersfromayoungtechnologist.com/i-went-online.html#n28').kind,'letters');
+        assert.equal(volume.parseSource('https://lettersfromayoungtechnologist.com/where-is-the-gourd').kind,'letters');
+        assert.throws(()=>volume.parseSource('https://lettersfromayoungtechnologist.com/other.html'));
         assert.equal(volume.parseSource('50890747').kind,'hn');
         assert.throws(()=>volume.parseSource('https://lettersfromayoungtechnologist.com.example.org/'));
+    });
+    function letterPages() {
+        const slugs = ['introduction','in-praise-of-craft','minding-body-minding-things',
+            'the-end-of-the-iterated-game','you-and-your-research','the-ambitions-of-a-public-technologist',
+            'where-is-the-gourd','i-went-online'];
+        const profile = name=>'<div class="pp"><img src="a/'+name+'.jpg"><p><b>'+name+'</b> writes.</p></div>';
+        const numbers = Array.from({length:28},(_,i)=>i+1);
+        const pages = new Map(slugs.map((slug,i)=>{
+            const notes = i===7 ? numbers : [];
+            const refs = notes.map(n=>`<sup><a id="r${n}" href="#n${n}" data-n="${n}">${n}</a></sup>`).join(' ');
+            const entries = notes.map(n=>`<li id="n${n}"><span>${n}</span><span>Note ${n}</span></li>`).join('');
+            return [slug+'.html',`<article><h1>Chapter ${i}</h1><div class="by">BY <span class="author">${slug}</span></div>
+                ${i ? '<div class="ed">edited by Editor</div>' : ''}
+                <div class="txt"><p>R&amp;D <em>text</em>${refs}</p>${i===3 ? '<figure><img src="a/dilemma.png"></figure>' : ''}</div>
+                ${profile(slug)}<ol class="notes">${entries}</ol></article>`];
+        }));
+        pages.set('editorial-acknowledgement.html','<article><h1>Credits</h1><p>Thanks</p><p>Editors</p>'+
+            '<div class="board">'+slugs.slice(0,5).map(profile).join('')+'</div></article>');
+        const read = ()=>volume.readLetterPages(async path=>new Response(pages.get(path) || '',{status:pages.has(path)?200:404}));
+        return {pages,read};
+    }
+    test('separate article pages produce a complete illustrated book with linked notes',async()=>{
+        const data = await letterPages().read();
+        assert.equal(data.chapters.length,8);
+        assert.equal(data.board.length,5);
+        assert.equal(Object.keys(data.refs).length,28);
+        const images = data.chapters.map(c=>[c.person.image,jpeg]);
+        images.push(['dilemma.png',new Uint8Array([137,80])]);
+        const {blob:files,issues} = covered({...data,images});
+        assert.ok(!issues.some(i=>i.level==='error'));
+        assert.match(files.get('book.opf'),/properties="cover-image"/);
+        assert.match(files.get(data.chapters[0].k+'.xhtml'),/R&amp;D <em>text<\/em>/);
+        assert.match(files.get(data.chapters[3].k+'.xhtml'),/src="dilemma.png"/);
+        const last = files.get(data.chapters[7].k+'.xhtml');
+        assert.equal(last.match(/epub:type="noteref"/g).length,28);
+        assert.match(last,/href="#n28".*href="#r28".*Note 28/s);
+        assert.ok(last.includes('href="https://lettersfromayoungtechnologist.com/i-went-online.html"'));
+        assert.match(files.get('credits.xhtml'),/Thanks/);
+    });
+    test('missing articles and external portraits stop the whole conversion',async()=>{
+        const {pages,read} = letterPages();
+        const path = 'in-praise-of-craft.html';
+        const article = pages.get(path);
+        pages.delete(path);
+        await assert.rejects(read());
+        pages.set(path,article.replace('src="a/','src="https://example.org/a/'));
+        await assert.rejects(read());
     });
     test('collection includes every essay, notes, credits and escaped ampersands',()=>{
         const data = volume.readLetters(collection());
