@@ -774,11 +774,17 @@ function makeBook({root,items}) {
 const lettersURL = 'https://lettersfromayoungtechnologist.com/';
 const lettersTitle = 'Letters from a Young Technologist, Vol. II';
 
+const letterSlugs = ['introduction','in-praise-of-craft','minding-body-minding-things',
+    'the-end-of-the-iterated-game','you-and-your-research','the-ambitions-of-a-public-technologist',
+    'where-is-the-gourd','i-went-online','editorial-acknowledgement'];
+
 function parseSource(value) {
     try {
         const u = new URL(value);
         if (['https:','http:'].includes(u.protocol) && u.host==='lettersfromayoungtechnologist.com'
-            && u.pathname==='/' && !u.username && !u.password) return {kind:'letters'};
+            && !u.username && !u.password &&
+            (u.pathname==='/' || letterSlugs.includes(u.pathname.slice(1).replace(/(?:\.html|\/)$/,''))))
+            return {kind:'letters'};
     } catch {}
     try { return {kind:'hn',id:parseID(value)}; }
     catch { throw Error('Use a Hacker News item URL or ID, or a link to Letters from a Young Technologist, Vol. II.'); }
@@ -824,6 +830,81 @@ function readLetters(html) {
     return {chapters,board,credits,refs};
 }
 
+// Volume II moved from a single JSON payload to individual chapter pages. Read
+// only known paths into inert templates and pass text through the same EPUB writer.
+async function readLetterPages(get) {
+    function requirePart(value) {
+        if (!value) throw Error('The collection format changed or is incomplete. No partial book was built.');
+        return value;
+    }
+    const articles = await Promise.all(letterSlugs.map(async slug=>{
+        const template = document.createElement('template');
+        template.innerHTML = await (await get(slug+'.html')).text();
+        return requirePart(template.content.querySelector('article'));
+    }));
+    const editorial = articles.pop();
+    const credits = [...editorial.children].filter(el=>el.localName==='p').map(el=>el.textContent.trim());
+    requirePart(credits.length===2);
+    const text = (node,selector) => requirePart(node.querySelector(selector)?.textContent.trim());
+    function inline(node) {
+        return [...node.childNodes].map(el=>{
+            if (el.nodeType===3) return el.data;
+            if (el.localName==='em') return '<em>'+inline(el)+'</em>';
+            if (el.localName==='sup') return '<sup>'+requirePart(el.textContent.match(/^\d+$/))[0]+'</sup>';
+            if (el.localName==='br') return '<br>';
+            if (el.localName==='a') {
+                const url = el.getAttribute('href');
+                if (webLink(url)) return '<a href="'+url+'">'+el.textContent+'</a>';
+            }
+            requirePart(false);
+        }).join('');
+    }
+    function profile(node) {
+        const image = node.querySelector('img')?.getAttribute('src');
+        requirePart(/^a\/[a-z-]+\.jpg$/.test(image));
+        const name = text(node,'p b');
+        const bio = node.querySelector('p').cloneNode(true);
+        bio.querySelector('b').remove();
+        return {name,image:image.slice(2),bio:requirePart(inline(bio).trim())};
+    }
+    const board = [...editorial.querySelectorAll('.board .pp')].map(profile);
+    requirePart(board.length===5);
+    const refs = {};
+    const chapters = articles.map((article,i)=>{
+        const person = profile(requirePart(article.querySelector('.pp')));
+        requirePart(person.name===text(article,'.by .author'));
+        const ed = i ? text(article,'.ed').replace(/^edited by\s+/i,'') : '';
+        const blocks = [];
+        for (const el of requirePart(article.querySelector('.txt')).children) {
+            const tag = el.localName;
+            if (tag==='ul' || tag==='ol') {
+                [...el.children].forEach((li,n)=>blocks.push(['li',(tag==='ul'?'•':(n+1)+'.')+' '+inline(li)]));
+            } else if (tag==='figure') {
+                requirePart(el.querySelector('img')?.getAttribute('src')==='a/dilemma.png');
+                blocks.push(['img','a/dilemma.png']);
+            } else if (el.matches('div.sep')) {
+                blocks.push(['sep','']);
+            } else {
+                requirePart(['p','h2','blockquote'].includes(tag));
+                blocks.push([tag==='p'?'p':tag==='h2'?'h':'bq',inline(el)]);
+            }
+        }
+        requirePart(blocks.length);
+        for (const li of article.querySelectorAll('.notes li')) {
+            const n = requirePart(li.id.match(/^n(\d+)$/))[1];
+            requirePart(!refs[n] && li.children[0]?.textContent.trim()===n);
+            refs[n] = requirePart(li.children[1]?.textContent.trim());
+        }
+        const slug = letterSlugs[i];
+        const t = requirePart(article.querySelector('h1')?.firstChild?.textContent.trim());
+        const ack = article.querySelector('.ack');
+        return {k:i?'letter'+i:'intro',slug,t,sub:article.querySelector('h1 span')?.textContent.trim(),
+            a:person.name,person,ed,blocks,ack:ack ? inline(ack).trim() : ''};
+    });
+    requirePart(Object.keys(refs).length===28 && new Set(chapters.map(c=>c.t)).size===8);
+    return {chapters,board,credits,refs};
+}
+
 async function fetchLetters(signal) {
     const get = async path => {
         const r = await fetch(lettersURL+path,{credentials:'omit',referrerPolicy:'no-referrer',
@@ -831,7 +912,10 @@ async function fetchLetters(signal) {
         if (!r.ok) throw Error('Could not load '+(path || 'the collection')+'. Try again.');
         return r;
     };
-    const data = readLetters(await (await get('')).text());
+    const html = await (await get('')).text();
+    $('status').textContent = 'Reading the full collection…';
+    const data = html.includes('<script type="application/json" id="content">')
+        ? readLetters(html) : await readLetterPages(get);
     const names = new Set(['dilemma.png',...data.chapters.map(c=>c.person.image),...data.board.map(p=>p.image)]);
     meter.max = names.size;
     meter.value = 0;
@@ -920,7 +1004,7 @@ function makeLetters({chapters,board,credits,refs,images}) {
         page(c.k+'.xhtml',heading(c),'<div class="essay">'+header+'<div class="body">'+body+'</div>'+
             profile(c.person)+(c.ack?'<p>'+markup(c.ack)+'</p>':'')+
             (notes.length?'<div class="notes"><h2>Notes</h2>'+endnotes+'</div>':'')+
-            '<p><a href="'+lettersURL+'#'+c.slug+'">Read online</a> · <a href="nav.xhtml#contents">Contents</a></p></div>');
+            '<p><a href="'+lettersURL+c.slug+'.html">Read online</a> · <a href="nav.xhtml#contents">Contents</a></p></div>');
     }
     if (used.size!==Object.keys(refs).length) throw Error('Unmatched notes in the collection.');
     page('credits.xhtml','Editorial Acknowledgement','<h1>Editorial Acknowledgement</h1>'+
