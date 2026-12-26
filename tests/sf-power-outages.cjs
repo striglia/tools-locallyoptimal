@@ -27,6 +27,22 @@ const shapes = collection({
 });
 const error = { error: { code: 503, message: 'Feed unavailable' } };
 
+function pgePoint(id, customers, coordinates, standalone = false) {
+    const now = Date.now();
+    return {
+        type: 'Feature', geometry: { type: 'Point', coordinates },
+        properties: {
+            [standalone ? 'F_OUTAGE_ID' : 'OUTAGE_ID']: id,
+            OUTAGE_START: now - 35 * 60000, CURRENT_ETOR: now + 17 * 60000,
+            EST_CUSTOMERS: customers, OUTAGE_CAUSE: 'STORM', CREW_CURRENT_STATUS: 'Crew On Site',
+            LAST_UPDATE: now - 7 * 60000
+        }
+    };
+}
+const pgeArea = (id, x) => ({
+    type: 'Feature', properties: { OUTAGE_ID: id }, geometry: { type: 'Polygon', coordinates: area(x) }
+});
+
 let browser;
 before(async () => {
     browser = await engine.launch(engine.name() === 'chromium' ? { executablePath: process.env.CHROMIUM_PATH } : {});
@@ -44,21 +60,140 @@ async function open(t, feed, width = 1100) {
     // No external requests, even if a future change introduces a map or address service.
     await page.route(/^https?:/, async route => {
         const url = new URL(route.request().url());
-        const match = url.pathname.match(/\/Power_Outages_\(View\)\/FeatureServer\/([01])\/query$/);
-        if (!match || url.hostname !== 'services.arcgis.com') {
+        const direct = url.hostname === 'ags.pge.esriemcs.com' &&
+            url.pathname.match(/\/43\/outages\/MapServer\/([234578])\/query$/);
+        const state = url.hostname === 'services.arcgis.com' &&
+            url.pathname.match(/\/Power_Outages_\(View\)\/FeatureServer\/([01])\/query$/);
+        if (!direct && !state) {
             errors.push('Unexpected request to ' + url);
             return route.abort();
         }
-        if (!/SAN FRANCISCO/i.test(url.searchParams.get('where'))) errors.push('Missing SF filter');
-        const json = await (match[1] === '0' ? feed.points : feed.areas);
-        return route.fulfill({ json, headers: {
-            'Access-Control-Allow-Origin': '*',
-            'Last-Modified': new Date(Date.now() - (feed.ageMinutes || 0) * 60000).toUTCString()
-        } });
+        const layer = Number((direct || state)[1]);
+        feed.calls?.push(layer);
+        const headers = { 'Access-Control-Allow-Origin': '*' };
+        let json;
+        if (direct) {
+            const id = [3, 5].includes(layer) ? 'F_OUTAGE_ID' : 'OUTAGE_ID';
+            if (!url.searchParams.get('geometry')) errors.push('Missing SF bounds');
+            if (!url.searchParams.get('outFields')?.split(',').includes(id)) errors.push('Missing ' + id);
+            // Unspecified PG&E fixtures exercise Cal OES failover in the original tests.
+            json = feed.pge ? (feed.pge[layer] ?? collection()) : error;
+        } else {
+            if (!/SAN FRANCISCO/i.test(url.searchParams.get('where'))) errors.push('Missing SF filter');
+            headers['Last-Modified'] = new Date(Date.now() - (feed.ageMinutes || 0) * 60000).toUTCString();
+            json = layer === 0 ? feed.points : feed.areas;
+        }
+        return route.fulfill({ json: await json, headers });
     });
     await page.goto(tool, { waitUntil: 'domcontentloaded' });
     return page;
 }
+
+test('PG&E counts incidents once across ordinary, PSPS and point-only layers', async t => {
+    const main = pgePoint('101', 40, [-122.415, 37.74]);
+    const older = pgePoint('101', 99, [-122.415, 37.74], true);
+    older.properties.LAST_UPDATE = main.properties.LAST_UPDATE - 60000;
+    const dalyCity = pgePoint('105', 30, [-122.452, 37.7074]);
+    const feed = { calls: [], pge: {
+        2: collection(pgePoint('102', 7, [-122.45, 37.74])),
+        3: collection(pgePoint('103', 1, [-122.46, 37.76], true)),
+        4: collection(main, main, dalyCity),
+        5: collection(older, pgePoint('104', 3, [-122.43, 37.76], true)),
+        7: collection(pgeArea('102', -122.45)),
+        8: collection(pgeArea('101', -122.415), pgeArea('101', -122.413))
+    }};
+    const page = await open(t, feed);
+    await page.locator('#summary').filter({ hasText: /4 outages.*51 customers/i }).waitFor();
+    await page.waitForSelector('#refresh:enabled');
+    assert.deepEqual(feed.calls.sort(), [2, 3, 4, 5, 7, 8]);
+    assert.match(await page.innerText('#stamp'), /PG&E/);
+    assert.doesNotMatch(await page.innerText('#stamp'), /Cal OES/);
+    assert.deepEqual(await page.evaluate(() => outages.map(o => o.paths.length)), [2, 1, 0, 0]);
+    const rows = page.locator('#incidents button');
+    await rows.first().click();
+    const facts = (await page.innerText('#facts')).replace(/\s+/g, ' ');
+    assert.match(facts, /crew on site/i);
+    assert.match(facts, /storm/i);
+    const clock = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: '2-digit' });
+    for (const key of ['OUTAGE_START', 'LAST_UPDATE', 'CURRENT_ETOR']) {
+        assert.ok(facts.includes(clock.format(main.properties[key]).replace(/\s+/g, ' ')), 'Missing ' + key);
+    }
+    await rows.nth(1).click();
+    assert.match(await page.innerText('#detail'), /public safety|PSPS/i);
+});
+
+test('A confirmed empty PG&E report needs neither boundaries nor a fallback', async t => {
+    const feed = { pge: {}, calls: [], points: collection(a), areas: shapes };
+    const page = await open(t, feed);
+    await page.locator('#summary').filter({ hasText: /no outages reported/i }).waitFor();
+    await page.waitForSelector('#refresh:enabled');
+    assert.deepEqual(feed.calls.sort(), [2, 2, 3, 3, 4, 4, 5, 5]);
+    assert.doesNotMatch(await page.innerText('#stamp'), /Cal OES/);
+});
+
+test('Recheck a transient citywide zero and show missing incident fields honestly', async t => {
+    const point = pgePoint('101', 1, [-122.415, 37.74], true);
+    point.properties.CREW_CURRENT_STATUS = null;
+    point.properties.LAST_UPDATE = null;
+    let attempts = 0;
+    const feed = { pge: { get 5() { return ++attempts === 1 ? collection() : collection(point); } } };
+    const page = await open(t, feed, 375);
+    await page.locator('#incidents button').first().click();
+    assert.equal(attempts, 2);
+    assert.match(await page.innerText('#summary'), /1 outage/);
+    assert.match(await page.innerText('#incidents'), /crew status unknown\s+update time unknown/i);
+    assert.equal(await page.locator('#facts dd').filter({ hasText: 'Not reported' }).count(), 2);
+});
+
+test('One incomplete PG&E point layer switches the entire report to Cal OES until recovery', async t => {
+    const feed = { pge: { 4: collection(pgePoint('101', 40, [-122.415, 37.74])) },
+        points: collection(b), areas: collection(), ageMinutes: 10 };
+    const page = await open(t, feed);
+    await page.locator('#summary').filter({ hasText: /40 customers/i }).waitFor();
+    feed.pge[3] = error;
+    await page.click('#refresh');
+    await page.locator('#summary').filter({ hasText: /1 outage\b.*2 customers/i }).waitFor();
+    assert.match(await page.innerText('#stamp'), /Cal OES/i);
+    assert.match(await page.innerText('#warning'), /PG&E|Cal OES/i);
+    await page.locator('#incidents button').first().click();
+    assert.doesNotMatch(await page.innerText('#facts'), /crew|last update/i);
+    feed.pge[3] = collection();
+    await page.click('#refresh');
+    await page.locator('#summary').filter({ hasText: /1 outage\b.*40 customers/i }).waitFor();
+    await page.waitForSelector('#refresh:enabled');
+    assert.doesNotMatch(await page.innerText('#stamp'), /Cal OES/i);
+    assert.equal(await page.locator('#incidents button').count(), 1);
+});
+
+test('Keep a recent PG&E report when the only available backup is stale', async t => {
+    const point = pgePoint('101', 40, [-122.415, 37.74], true);
+    point.properties.CREW_CURRENT_STATUS = 'T-Man Enroute';
+    const feed = { pge: { 5: collection(point) }, points: collection(), ageMinutes: 90 };
+    const page = await open(t, feed);
+    await page.locator('#incidents button').first().click();
+    assert.match(await page.innerText('#facts'), /technician en route/i);
+    feed.pge[5] = error;
+    await page.click('#refresh');
+    await page.locator('#warning').filter({ hasText: /refresh failed/i }).waitFor();
+    assert.match(await page.innerText('#summary'), /40 customers/);
+    assert.match(await page.innerText('#stamp'), /PG&E/);
+});
+
+test('A failed PG&E boundary layer keeps the primary points and estimates', async t => {
+    const point = pgePoint('101', 40, [-122.415, 37.74]);
+    // A long-running incident need not have a recent crew update, even on a fresh query.
+    point.properties.OUTAGE_START = Date.now() - 150 * 60000;
+    point.properties.LAST_UPDATE = Date.now() - 90 * 60000;
+    const feed = { pge: { 4: collection(point), 8: error },
+        calls: [], points: collection(b), areas: collection() };
+    const page = await open(t, feed);
+    await page.locator('#warning').filter({ hasText: /boundaries/i }).waitFor();
+    assert.match(await page.innerText('#summary'), /40 customers/i);
+    assert.doesNotMatch(await page.innerText('#warning'), /delayed|out of date/i);
+    assert.doesNotMatch(await page.innerText('#stamp'), /Cal OES/);
+    assert.ok(!feed.calls.includes(0));
+    assert.match(await page.innerText('#incidents'), /restoration\s*[^\n]*\d+:\d{2}/i);
+});
 
 test('A slow feed does not block the high-DPI map, local search or zoom', async t => {
     let finish;
