@@ -169,6 +169,8 @@ test('Expanded view keeps stale status visible and zooms around the selected out
     await page.locator('#incidents button').first().click();
     await page.click('#expand');
     await page.locator('#expandedStatus').filter({ hasText: /delayed/i }).waitFor();
+    // The canvas resizes on the first ResizeObserver delivery after expansion.
+    await page.waitForFunction(() => w === innerWidth && h === innerHeight);
     const marker = () => page.evaluate(() => screen(outages[0].point));
     const [x,y] = await marker();
     await page.click('#zoomIn');
