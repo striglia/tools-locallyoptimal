@@ -57,9 +57,20 @@ async function open(t, feed, width = 1100) {
     page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
     t.after(async () => { await page.close(); assert.deepEqual(errors, []); });
 
-    // No external requests, even if a future change introduces a map or address service.
+    // Only simulated outage reports and aggregate counts for public polygons are allowed.
     await page.route(/^https?:/, async route => {
         const url = new URL(route.request().url());
+        const headers = { 'Access-Control-Allow-Origin': '*' };
+        if (url.origin + url.pathname === 'https://data.sf.gov/resource/3mea-di5p.json') {
+            const where = url.searchParams.get('$where');
+            if (!/^count\(\*\) as n$/i.test(url.searchParams.get('$select')) ||
+                !/^within_polygon\(point,\s*'(?:MULTI)?POLYGON[\d\s(),.\-]+'\)$/i.test(where)) {
+                errors.push('Expected an aggregate address count for a polygon');
+            }
+            feed.queries?.push(where);
+            const json = feed.addresses ? await feed.addresses(where) : [{ n: '100' }];
+            return route.fulfill({ json, headers });
+        }
         const direct = url.hostname === 'ags.pge.esriemcs.com' &&
             url.pathname.match(/\/43\/outages\/MapServer\/([234578])\/query$/);
         const state = url.hostname === 'services.arcgis.com' &&
@@ -70,7 +81,6 @@ async function open(t, feed, width = 1100) {
         }
         const layer = Number((direct || state)[1]);
         feed.calls?.push(layer);
-        const headers = { 'Access-Control-Allow-Origin': '*' };
         let json;
         if (direct) {
             const id = [3, 5].includes(layer) ? 'F_OUTAGE_ID' : 'OUTAGE_ID';
@@ -88,6 +98,76 @@ async function open(t, feed, width = 1100) {
     await page.goto(tool, { waitUntil: 'domcontentloaded' });
     return page;
 }
+
+test('One estimated customer has an approximate marker and no footprint on either feed', async t => {
+    const point = pgePoint('101', 1, [-122.415, 37.74]);
+    const feed = { calls: [], queries: [], pge: { 4: collection(point), 8: collection(pgeArea('101', -122.415)) },
+        points: collection(incident('A', 1, point.geometry.coordinates)), areas: shapes };
+    const page = await open(t, feed, 375);
+    for (const source of [/PG&E/, /Cal OES/]) {
+        await page.locator('#stamp').filter({ hasText: source }).waitFor();
+        await page.waitForSelector('#refresh:enabled');
+        assert.match(await page.innerText('#summary'), /est.*1 customer|1 customer.*est/i);
+        assert.equal(await page.evaluate(() => outages[0].paths.length), 0);
+        await page.locator('#incidents button').first().click();
+        assert.match(await page.innerText('#scope'), /approximate|exact|specific|address/i);
+        if (feed.pge) {
+            feed.pge = null;
+            await page.click('#refresh');
+        }
+    }
+    assert.deepEqual(feed.calls.filter(n => [1, 7, 8].includes(n)), []);
+    assert.deepEqual(feed.queries, []);
+});
+
+test('Shading compares customers with street addresses across the whole incident', async t => {
+    const feed = { queries: [], pge: {
+        4: collection(pgePoint('A', 40, [-122.415, 37.74]), pgePoint('B', 16, [-122.45, 37.74])),
+        8: collection(pgeArea('A', -122.415), pgeArea('A', -122.413), pgeArea('B', -122.45))
+    }, addresses: where => [{ n: where.includes('-122.45') ? '20' : '200' }] };
+    const page = await open(t, feed);
+    await page.waitForFunction(() => outages.length === 2 && outages.every(o => o.addressCount));
+    assert.equal(feed.queries.length, 2);
+    assert.ok(feed.queries.some(q => q.includes('-122.415') && q.includes('-122.413')));
+    const [lower, higher] = await page.evaluate(() => outages.map(shadeFor));
+    assert.ok(lower > 0 && lower < higher);
+    await page.locator('#incidents button').first().click();
+    assert.match(await page.innerText('#scope'), /200.*address/i);
+    assert.doesNotMatch(await page.innerText('#scope'), /20\s*%/);
+});
+
+test('Zero, invalid and incompatible address totals leave outlines unshaded', async t => {
+    const xs = [-122.415, -122.43, -122.45];
+    const feed = { queries: [], pge: {
+        4: collection(...xs.map(x => pgePoint(String(x), 8, [x, 37.74]))),
+        8: collection(...xs.map(x => pgeArea(String(x), x)))
+    }, addresses: where => [{ n: where.includes('-122.415') ? '0' : where.includes('-122.43') ? '99?' : '2' }] };
+    const page = await open(t, feed);
+    await page.waitForSelector('#refresh:enabled');
+    await page.waitForLoadState('networkidle');
+    assert.equal(feed.queries.length, 3);
+    assert.match(await page.innerText('#summary'), /24 customers/i);
+    assert.deepEqual(await page.evaluate(() => outages.map(o => [o.paths.length, shadeFor(o)])),
+        [[1, 0], [1, 0], [1, 0]]);
+});
+
+test('An old address count cannot recolor a replacement outage boundary', { timeout: 20000 }, async t => {
+    let release, started;
+    const pending = new Promise(resolve => { release = resolve; });
+    const requested = new Promise(resolve => { started = resolve; });
+    const feed = { pge: { 4: collection(pgePoint('A', 12, [-122.415, 37.74])),
+        8: collection(pgeArea('A', -122.415)) }, addresses: () => { started(); return pending; } };
+    const page = await open(t, feed);
+    await requested;
+    await page.waitForSelector('#refresh:enabled');
+    feed.pge[8] = collection(pgeArea('A', -122.413));
+    feed.addresses = () => [{ n: '20' }];
+    await page.click('#refresh');
+    await page.waitForFunction(() => outages[0].addressCount === 20);
+    release([{ n: '200' }]);
+    await page.waitForLoadState('networkidle');
+    assert.equal(await page.evaluate(() => outages[0].addressCount), 20);
+});
 
 test('PG&E counts incidents once across ordinary, PSPS and point-only layers', async t => {
     const main = pgePoint('101', 40, [-122.415, 37.74]);
@@ -297,6 +377,40 @@ test('Neighborhood bookmarks reopen and never include address searches', async t
     await page.press('#search','Enter');
     assert.equal(await page.inputValue('#search'), '123 Market St');
     assert.equal(page.url(),tool);
+});
+
+test('Check an address at PG&E without sending the search text or leaving stale actions', async t => {
+    const feed = { pge: {}, queries: [], calls: [] };
+    const page = await open(t, feed, 375);
+    await page.waitForSelector('#refresh:enabled');
+    const calls = feed.calls.length;
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText: async text => { window.copied = text; } }
+    }));
+    const choose = async () => {
+        await page.fill('#search', '123 Market St');
+        await page.press('#search', 'Enter');
+        await page.waitForSelector('#verify');
+    };
+    await choose();
+    assert.match(await page.innerText('#verify'), /approximate|block/i);
+    const link = page.locator('#verify a');
+    assert.equal(await link.getAttribute('href'), 'https://pgealerts.alerts.pge.com/');
+    assert.match(await link.getAttribute('rel'), /noreferrer/);
+    assert.equal(await page.evaluate(() => window.copied), undefined);
+    await page.tap('#copyAddress');
+    assert.match(await page.evaluate(() => window.copied), /^123 Market St/);
+    await page.fill('#search', 'Bernal');
+    assert.ok(await page.isHidden('#verify'));
+    await choose();
+    await page.fill('#search', '');
+    assert.ok(await page.isHidden('#verify'));
+    await choose();
+    await page.tap('#city');
+    assert.ok(await page.isHidden('#verify'));
+    assert.equal(page.url(), tool);
+    assert.equal(feed.calls.length, calls);
+    assert.deepEqual(feed.queries, []);
 });
 
 test('Expanded view keeps stale status visible and zooms around the selected outage', async t => {
