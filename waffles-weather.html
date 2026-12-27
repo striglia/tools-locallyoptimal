@@ -14,22 +14,50 @@ canvas{display:block;width:min(100vw,166.6667vh);height:auto}
 (()=>{
 const board=document.querySelector('canvas'), c=board.getContext('2d');
 const sprites=new Image();
-sprites.src='waffles-art.png';
+sprites.src='waffles-scenes.png';
 const zone='America/Los_Angeles';
 function label(str,x,y,size,max,align='center',color='black',family='Arial'){
  c.fillStyle=color;c.textAlign=align;c.font='bold '+size+'px '+family;
  c.fillText(str,x,y,max);
 }
 function bar(x,y,w,h,color='black'){c.fillStyle=color;c.fillRect(x,y,w,h)}
-function condition(code,gust,hour,daylight){
- if(code>=95)return [2,'Storms'];
- if(code>=71&&code<=77||code===85||code===86)return [1,'Snow'];
- if(code>=51)return [2,code<60?'Drizzle':code>=80?'Showers':'Rain'];
- if(gust>=25)return [3,'Windy'];
- if(code===45||code===48)return [5,'Fog'];
- if(code===3)return [1,'Cloudy'];
- if(!daylight)return [4,code===2?'Partly cloudy':'Clear'];
- return code===2?[1,'Partly cloudy']:[code===1&&hour===13?1:0,code?'Mostly sunny':'Sunny'];
+// Pick scenes by Pacific date and forecast block, never by browser load.
+// Prefer a different compatible picture in each panel of the same edition.
+function sceneFor(block,mm,gust,dayNumber,slot,used){
+ const high=max(block,'temp'),low=min(block,'temp');
+ const count=test=>block.filter(test).length;
+ const night=count(r=>r.light===0)>block.length/2;
+ const codes=block.map(r=>r.code);
+ const windy=gust>=30;
+ const pick=(sky,choices)=>{
+  const available=choices.filter(n=>!used.has(n));
+  const pool=available.length?available:choices;
+  const tile=pool[(dayNumber+slot)%pool.length];
+  used.add(tile);
+  return [tile,sky];
+ };
+ if(codes.some(c=>c>=95))return pick('Storms',[24]);
+ if(codes.some(c=>(c>=71&&c<=77)||c===85||c===86))return pick('Snow',[16]);
+ if(inch(mm)||max(block,'mm')>=7.5)
+  return pick('Heavy rain',windy?[11,10,23]:[23,10,9]);
+ if(mm>=0.127||codes.some(c=>c>=51)){
+  if(windy)return pick('Wind + rain',[11,23,10]);
+  if(mm<3)return pick('Light rain',night&&!used.has(22)?[22]:[8,9]);
+  return pick(codes.some(c=>c>=80)?'Showers':'Rain',night?[22,10]:[9,23,10]);
+ }
+ if(mm>0&&max(block,'pop')>=50)return pick('Trace rain',night?[22,8]:[8,9]);
+ if(gust>=25)return pick('Windy',[21,12]);
+ if(codes.some(c=>c===45||c===48))return pick('Fog',night&&!used.has(18)?[18]:[7]);
+ const cloudy=count(r=>r.code===3)>=block.length/2;
+ const mixed=count(r=>r.code>=2)>=block.length/3;
+ if(night){
+  if(cloudy||mixed)return pick(cloudy?'Cloudy':'Partly cloudy',[17,15]);
+  return pick('Clear',low<50?[16,13,14]:[13,14]);
+ }
+ if(cloudy)return pick('Cloudy',[6,19,5]);
+ if(mixed)return pick('Partly cloudy',[4,5,19]);
+ if(high>=78)return pick('Sunny + hot',[3,2]);
+ return pick(codes.includes(1)?'Mostly sunny':'Sunny',[20,0,1,2]);
 }
 const fmt=new Intl.DateTimeFormat('sv-SE',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',hourCycle:'h23'});
 function local(ms){
@@ -57,13 +85,11 @@ function forecast(a,now){
  const days=dates.map(date=>{
   const day=rows.filter(r=>r.date===date);
   if(day.length<23||day.some(r=>!r.valid))return null;
-  const frames=[0,8,16].map(start=>{
+  const used=new Set(), dayNumber=Date.parse(date)/86400000;
+  const frames=[0,8,16].map((start,slot)=>{
    const block=day.filter(r=>r.hr>=start&&r.hr<start+8);
-   const mm=sum(block),wet=block.reduce((a,b)=>a.mm>b.mm?a:b);
-   const mid=block[Math.floor(block.length/2)];
-   const gust=max(block,'gust');
-   const [tile,sky]=max(block,'code')>=95?[2,'Storms']:inch(mm)?[2,'Heavy rain']:mm>=0.127?(gust>=30?[3,'Wind + rain']:mm<3&&start===0?[4,'Light rain']:[2,wet.code>=80?'Showers':'Rain']):
-    condition(mid.code,gust,mid.hr,mid.light);
+   const mm=sum(block),gust=max(block,'gust');
+   const [tile,sky]=sceneFor(block,mm,gust,dayNumber,slot,used);
    return {mm,hot:inch(mm),pop:max(block,'pop'),lo:min(block,'temp'),hi:max(block,'temp'),tile,sky,gust};
   });
   // Include bursts spanning 8 am, 4 pm or midnight, even across DST changes.
@@ -110,12 +136,12 @@ function paint(d){
  bar(12,64,776,4);
  const times=['12 AM – 8 AM','8 AM – 4 PM','4 PM – 12 AM'];
  frames.forEach(({lo,hi,tile,sky,pop,mm,hot},i)=>{
-  const x=12+261*i,w=sprites.naturalWidth/3,h=sprites.naturalHeight/2;
+  const x=12+261*i,w=sprites.naturalWidth/5,h=sprites.naturalHeight/5;
   const ink=hot?'red':'black';
   bar(x,76,254,303,ink);
   label((hot?'!  ':'')+times[i],x+127,102,23,235,'center','white');
   bar(x+4,111,246,264,'white');
-  c.drawImage(sprites,tile%3*w+6,Math.floor(tile/3)*h+6,w-12,h-12,x+32,111,190,190);
+  c.drawImage(sprites,tile%5*w,Math.floor(tile/5)*h,w,h,x+32,111,190,190);
   if(hot)bar(x+4,301,246,74,'yellow');
   label(lo===hi?hi+'°':lo+'–'+hi+'°',x+12,327,24,95,'left');
   label(sky,x+241,327,22,128,'right');
