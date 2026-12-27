@@ -31,51 +31,118 @@ function condition(code,gust,hour,daylight){
  if(!daylight)return [4,code===2?'Partly cloudy':'Clear'];
  return code===2?[1,'Partly cloudy']:[code===1&&hour===13?1:0,code?'Mostly sunny':'Sunny'];
 }
-function paint(day,frames){
- bar(0,0,800,480,'white');
- label('Waffles Weather',15,58,65,535,'left','black','Georgia,serif');
- label('BERNAL HEIGHTS',782,30,22,220,'right','blue');
- label(day,782,58,24,225,'right');
- bar(14,72,772,5);
- frames.forEach(({hour,temp,rain,code,gust,daylight},i)=>{
-  const [tile,sky]=condition(code,gust,hour,daylight);
-  const x=14+i*260;
-  const w=sprites.naturalWidth/3,h=sprites.naturalHeight/2;
-  bar(x,83,252,339);
-  c.drawImage(sprites,tile%3*w+7,Math.floor(tile/3)*h+7,w-14,h-14,x+3,114,246,237);
-  bar(x+3,354,246,65,'white');
-  label(temp+'°',x+12,406,53,95,'left');
-  label(sky,x+237,380,21,138,'right');
-  label(rain+'% rain',x+237,406,20,135,'right','blue');
-  
-  label(['8 AM','1 PM','6 PM'][i],x+126,106,21,76,'center','white');
+const fmt=new Intl.DateTimeFormat('sv-SE',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',hourCycle:'h23'});
+function local(ms){
+ const [date,hr]=fmt.format(ms).split(' ');
+ return {date,hr:Number(hr)};
+}
+function title(date,short=false){
+ return new Date(date+'T12:00Z').toLocaleDateString('en-US',{timeZone:zone,weekday:short?'short':'long',month:'short',day:'numeric'}).toUpperCase();
+}
+const inch=mm=>mm>=25.4-1e-8;
+const amount=mm=>mm>0&&mm<0.127?'<0.01″':(mm/25.4).toFixed(2)+'″';
+const sum=rows=>rows.reduce((s,r)=>s+r.mm,0);
+const max=(rows,k)=>Math.max(...rows.map(r=>r[k]));
+const min=(rows,k)=>Math.min(...rows.map(r=>r[k]));
+const hour=h=>(h%12||12)+(h<12?' AM':' PM');
+function forecast(a,now){
+ // Accumulations and probabilities end at the timestamp. Group by interval start, in Pacific time.
+ const rows=a.time.slice(1).map((t,j)=>{
+  const i=j+1, ms=t*1000-3600000;
+  return {...local(ms),ms,mm:a.rain[i]+a.showers[i],pop:a.precipitation_probability[i],
+   temp:Math.round(a.temperature_2m[j]),gust:a.wind_gusts_10m[i],code:a.weather_code[i],light:a.is_day[j],
+   valid:[a.rain[i],a.showers[i],a.precipitation_probability[i],a.temperature_2m[j],a.wind_gusts_10m[i],a.weather_code[i],a.is_day[j]].every(Number.isFinite)};
  });
- const pick=frames.slice().sort((a,b)=>a.rain-b.rain||a.gust-b.gust)[0];
- const message=frames.some(f=>f.code>=95)?'Thunder? I’ll be under the couch.':
- frames.every(f=>f.rain>=50)?'Bring a towel. Actually, bring two.':
- frames.some(f=>f.gust>=25)?'My ears are picking up wind.':
- frames.every(f=>f.rain<10)?'Three walks. I checked the math.':
- 'My vote for walkies is '+(pick.hour===8?'8 AM':pick.hour===13?'1 PM':'6 PM')+'.';
- label(message,15,462,29,565,'left','black','Georgia,serif');
- label('°F  /  OPEN-METEO',783,461,17,184,'right');
- board.setAttribute('aria-label',day+' '+frames.map(f=>f.hour+'h '+f.temp+'°F '+condition(f.code,f.gust,f.hour,f.daylight)[1]+', '+f.rain+'% rain').join('. '));
+ const dates=[...new Set(rows.map(r=>r.date))];
+ const days=dates.map(date=>{
+  const day=rows.filter(r=>r.date===date);
+  if(day.length<23||day.some(r=>!r.valid))return null;
+  const frames=[0,8,16].map(start=>{
+   const block=day.filter(r=>r.hr>=start&&r.hr<start+8);
+   const mm=sum(block),wet=block.reduce((a,b)=>a.mm>b.mm?a:b);
+   const mid=block[Math.floor(block.length/2)];
+   const gust=max(block,'gust');
+   const [tile,sky]=max(block,'code')>=95?[2,'Storms']:inch(mm)?[2,'Heavy rain']:mm>=0.127?(gust>=30?[3,'Wind + rain']:mm<3&&start===0?[4,'Light rain']:[2,wet.code>=80?'Showers':'Rain']):
+    condition(mid.code,gust,mid.hr,mid.light);
+   return {mm,hot:inch(mm),pop:max(block,'pop'),lo:min(block,'temp'),hi:max(block,'temp'),tile,sky,gust};
+  });
+  // Include bursts spanning 8 am, 4 pm or midnight, even across DST changes.
+  let peak={mm:0};
+  for(let j=0;j<rows.length-2;j++){
+   const trio=rows.slice(j,j+3);
+   if(!trio.some(r=>r.date===date)||!trio.every(r=>r.valid))continue;
+   const mm=sum(trio);
+   if(mm>peak.mm||mm===peak.mm&&trio.every(r=>r.date===date)&&peak.start>=22)peak={mm,start:trio[0].hr,end:local(trio[2].ms+3600000).hr};
+   if(inch(mm))for(const r of trio)if(r.date===date)frames[Math.floor(r.hr/8)].hot=true;
+  }
+  const total=sum(day);
+  return {date,frames,total,peak,hi:max(day,'temp'),alert:inch(total)||inch(peak.mm)};
+ });
+ const clock=local(now);
+ let i=dates.indexOf(clock.date);
+ if(!days[i])throw Error('Missing forecast');
+ // Keep an active evening storm on screen, but retire a daytime alert after rain ends.
+ const remaining=rows.filter(r=>r.date===clock.date&&r.hr>=clock.hr);
+ if(clock.hr>=18&&!(days[i].alert&&(days[i].frames[2].hot||sum(remaining)>=0.127)))i++;
+ const day=days[i];
+ if(!day)throw Error('Missing forecast');
+ const next=days.slice(i+1,i+3).find(d=>d?.alert);
+ return {...day,next,prev:days[i-1]};
+}
+function summary(d){
+ const {frames:f,prev,total,hi}=d;
+ const wet=f.indexOf(f.reduce((a,b)=>a.mm>b.mm?a:b));
+ const when=['before 8 AM','8 AM–4 PM','after 4 PM'][wet];
+ const delta=prev?hi-prev.hi:0;
+ if(total>=0.127)return (prev&&total-prev.total>6?'Wetter than yesterday. ':'')+'Heaviest '+when+' · '+amount(f[wet].mm);
+ if(max(f,'pop')>=40)return 'Showers possible · peak hourly chance '+max(f,'pop')+'%';
+ if(prev&&prev.total>=2.54)return 'Dry paws after yesterday’s '+amount(prev.total)+' · high '+hi+'°F';
+ if(Math.abs(delta)>=4)return 'Dry · '+Math.abs(delta)+'° '+(delta>0?'warmer':'cooler')+' than yesterday’s high.';
+ if(max(f,'gust')>=25)return 'Dry, with gusts to '+Math.round(max(f,'gust'))+' mph. Ears down!';
+ return 'Dry · '+f[1].sky.toLowerCase()+' by midday · high '+hi+'°F';
+}
+function paint(d){
+ const {date,frames,total,peak,alert,next}=d;
+ bar(0,0,800,480,'white');
+ label('Waffles Weather',13,51,56,450,'left','black','Georgia,serif');
+ label('BERNAL HEIGHTS',786,24,19,250,'right','blue');
+ label(title(date),786,53,25,304,'right');
+ bar(12,64,776,4);
+ const times=['12 AM – 8 AM','8 AM – 4 PM','4 PM – 12 AM'];
+ frames.forEach(({lo,hi,tile,sky,pop,mm,hot},i)=>{
+  const x=12+261*i,w=sprites.naturalWidth/3,h=sprites.naturalHeight/2;
+  const ink=hot?'red':'black';
+  bar(x,76,254,303,ink);
+  label((hot?'!  ':'')+times[i],x+127,102,23,235,'center','white');
+  bar(x+4,111,246,264,'white');
+  c.drawImage(sprites,tile%3*w+6,Math.floor(tile/3)*h+6,w-12,h-12,x+32,111,190,190);
+  if(hot)bar(x+4,301,246,74,'yellow');
+  label(lo===hi?hi+'°':lo+'–'+hi+'°',x+12,327,24,95,'left');
+  label(sky,x+241,327,22,128,'right');
+  label(pop+'%',x+12,361,25,71,'left','blue');
+  label(amount(mm)+' rain',x+242,362,hot?30:26,152,'right',ink);
+ });
+ bar(12,385,776,63,alert?'red':next?'yellow':'white');
+ const color=alert?'white':'black';
+ if(alert){
+  const blocks=frames.map((f,i)=>inch(f.mm)?times[i]:'').filter(Boolean);
+  label('!  HEAVY RAIN  ·  '+amount(total)+' total'+(blocks.length?'  ·  '+blocks.join(' + '):inch(peak.mm)?'  ·  3-HOUR BURST':'  ·  DAILY TOTAL'),400,411,25,750,'center',color);
+  label('Check drains  ·  Peak 3 hours  '+hour(peak.start)+'–'+hour(peak.end)+'  ·  '+amount(peak.mm),400,438,21,747,'center',color);
+ }else{
+  label(amount(total)+' total  ·  '+summary(d),400,411,24,752,'center');
+  label(next?'RAIN AHEAD  ·  '+title(next.date,true)+'  ·  '+(inch(next.total)?amount(next.total)+' total':amount(next.peak.mm)+' in 3 hours')+'  ·  Check drains':(total>=0.127?'Peak 3 hours  '+hour(peak.start)+'–'+hour(peak.end)+'  ·  '+amount(peak.mm):'Gusts to '+Math.round(max(frames,'gust'))+' mph  ·  '+frames[2].sky+' this evening'),400,438,21,748,'center');
+ }
+ label('% = peak hourly precip. chance   •   inches = rain per block   •   °F',13,471,16,600,'left');
+ label('OPEN-METEO',786,471,16,146,'right');
+ board.setAttribute('aria-label',title(date)+' '+amount(total)+' rain '+frames.map((f,i)=>times[i]+' '+amount(f.mm)).join(', '));
  board.dataset.ready='yes';
 }
 async function update(){
  try{
-  const [response]=await Promise.all([fetch('https://api.open-meteo.com/v1/forecast?latitude=37.743&longitude=-122.415&hourly=temperature_2m,weather_code,precipitation_probability,wind_gusts_10m,is_day&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=America%2FLos_Angeles&forecast_days=2',{cache:'no-store',signal:AbortSignal.timeout(12000)}),sprites.decode()]);
+  const [response]=await Promise.all([fetch('https://api.open-meteo.com/v1/forecast?latitude=37.743&longitude=-122.415&hourly=temperature_2m,weather_code,precipitation_probability,wind_gusts_10m,is_day,rain,showers&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=America%2FLos_Angeles&forecast_days=8&past_days=1&timeformat=unixtime',{cache:'no-store',signal:AbortSignal.timeout(12000)}),sprites.decode()]);
   if(!response.ok)throw Error('Forecast unavailable');
   const {hourly:a}=await response.json();
-  const clock=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',hourCycle:'h23'}).formatToParts(new Date()).map(t=>[t.type,t.value]));
-  const d=new Date(Date.UTC(+clock.year,clock.month-1,+clock.day+(clock.hour>=18?1:0),12));
-  const frames=[8,13,18].map(hour=>{
-   const i=a.time.indexOf(d.toISOString().slice(0,10)+'T'+String(hour).padStart(2,'0')+':00');
-   const values=[a.temperature_2m[i],a.precipitation_probability[i],a.weather_code[i],a.wind_gusts_10m[i],a.is_day[i]];
-   if(!values.every(Number.isFinite))throw Error('Incomplete data');
-   const [temp,rain,code,gust,daylight]=values.map(Math.round);
-   return {hour,temp,rain,code,gust,daylight};
-  });
-  paint(d.toLocaleDateString('en-US',{timeZone:zone,weekday:'short',month:'short',day:'numeric'}).toUpperCase(),frames);
+  paint(forecast(a,Date.now()));
  }catch(e){
   console.error(e);bar(0,0,800,480,'white');label('Waffles Weather',400,205,60,700,'center','black','Georgia,serif');
   label('Forecast unavailable. Retrying in a minute.',400,275,26,750);
