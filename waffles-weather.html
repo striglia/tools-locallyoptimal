@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Waffles Weather · Bernal Heights</title>
+<style>
+body{margin:0;background:#fff;display:grid;place-items:center;height:100vh}
+canvas{display:block;width:min(100vw,166.6667vh);height:auto}
+</style>
+<body>
+<canvas width="800" height="480" aria-label="Waffles Weather forecast for Bernal Heights"></canvas>
+<script>
+(()=>{
+const board=document.querySelector('canvas'), c=board.getContext('2d');
+const sprites=new Image();
+sprites.src='waffles-art.png';
+const zone='America/Los_Angeles';
+function label(str,x,y,size,max,align='center',color='black',family='Arial'){
+ c.fillStyle=color;c.textAlign=align;c.font='bold '+size+'px '+family;
+ c.fillText(str,x,y,max);
+}
+function bar(x,y,w,h,color='black'){c.fillStyle=color;c.fillRect(x,y,w,h)}
+function condition(code,gust,hour,daylight){
+ if(code>=95)return [2,'Storms'];
+ if(code>=71&&code<=77||code===85||code===86)return [1,'Snow'];
+ if(code>=51)return [2,code<60?'Drizzle':code>=80?'Showers':'Rain'];
+ if(gust>=25)return [3,'Windy'];
+ if(code===45||code===48)return [5,'Fog'];
+ if(code===3)return [1,'Cloudy'];
+ if(!daylight)return [4,code===2?'Partly cloudy':'Clear'];
+ return code===2?[1,'Partly cloudy']:[code===1&&hour===13?1:0,code?'Mostly sunny':'Sunny'];
+}
+function paint(day,frames){
+ bar(0,0,800,480,'white');
+ label('Waffles Weather',15,58,65,535,'left','black','Georgia,serif');
+ label('BERNAL HEIGHTS',782,30,22,220,'right','blue');
+ label(day,782,58,24,225,'right');
+ bar(14,72,772,5);
+ frames.forEach(({hour,temp,rain,code,gust,daylight},i)=>{
+  const [tile,sky]=condition(code,gust,hour,daylight);
+  const x=14+i*260;
+  const w=sprites.naturalWidth/3,h=sprites.naturalHeight/2;
+  bar(x,83,252,339);
+  c.drawImage(sprites,tile%3*w+7,Math.floor(tile/3)*h+7,w-14,h-14,x+3,114,246,237);
+  bar(x+3,354,246,65,'white');
+  label(temp+'°',x+12,406,53,95,'left');
+  label(sky,x+237,380,21,138,'right');
+  label(rain+'% rain',x+237,406,20,135,'right','blue');
+  
+  label(['8 AM','1 PM','6 PM'][i],x+126,106,21,76,'center','white');
+ });
+ const pick=frames.slice().sort((a,b)=>a.rain-b.rain||a.gust-b.gust)[0];
+ const message=frames.some(f=>f.code>=95)?'Thunder? I’ll be under the couch.':
+ frames.every(f=>f.rain>=50)?'Bring a towel. Actually, bring two.':
+ frames.some(f=>f.gust>=25)?'My ears are picking up wind.':
+ frames.every(f=>f.rain<10)?'Three walks. I checked the math.':
+ 'My vote for walkies is '+(pick.hour===8?'8 AM':pick.hour===13?'1 PM':'6 PM')+'.';
+ label(message,15,462,29,565,'left','black','Georgia,serif');
+ label('°F  /  OPEN-METEO',783,461,17,184,'right');
+ board.setAttribute('aria-label',day+' '+frames.map(f=>f.hour+'h '+f.temp+'°F '+condition(f.code,f.gust,f.hour,f.daylight)[1]+', '+f.rain+'% rain').join('. '));
+ board.dataset.ready='yes';
+}
+async function update(){
+ try{
+  const [response]=await Promise.all([fetch('https://api.open-meteo.com/v1/forecast?latitude=37.743&longitude=-122.415&hourly=temperature_2m,weather_code,precipitation_probability,wind_gusts_10m,is_day&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=America%2FLos_Angeles&forecast_days=2',{cache:'no-store',signal:AbortSignal.timeout(12000)}),sprites.decode()]);
+  if(!response.ok)throw Error('Forecast unavailable');
+  const {hourly:a}=await response.json();
+  const clock=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',hourCycle:'h23'}).formatToParts(new Date()).map(t=>[t.type,t.value]));
+  const d=new Date(Date.UTC(+clock.year,clock.month-1,+clock.day+(clock.hour>=18?1:0),12));
+  const frames=[8,13,18].map(hour=>{
+   const i=a.time.indexOf(d.toISOString().slice(0,10)+'T'+String(hour).padStart(2,'0')+':00');
+   const values=[a.temperature_2m[i],a.precipitation_probability[i],a.weather_code[i],a.wind_gusts_10m[i],a.is_day[i]];
+   if(!values.every(Number.isFinite))throw Error('Incomplete data');
+   const [temp,rain,code,gust,daylight]=values.map(Math.round);
+   return {hour,temp,rain,code,gust,daylight};
+  });
+  paint(d.toLocaleDateString('en-US',{timeZone:zone,weekday:'short',month:'short',day:'numeric'}).toUpperCase(),frames);
+ }catch(e){
+  console.error(e);bar(0,0,800,480,'white');label('Waffles Weather',400,205,60,700,'center','black','Georgia,serif');
+  label('Forecast unavailable. Retrying in a minute.',400,275,26,750);
+  board.dataset.ready='error';
+ }
+ setTimeout(update,board.dataset.ready==='yes'?900000:60000);
+}
+label('Fetching the forecast…',400,245,32,760);
+update();
+})();
+</script>
+</body></html>
