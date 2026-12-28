@@ -158,20 +158,22 @@ function paint(d){
   label(amount(total)+' total  ·  '+summary(d),400,411,24,752,'center');
   label(next?'RAIN AHEAD  ·  '+title(next.date,true)+'  ·  '+(inch(next.total)?amount(next.total)+' total':amount(next.peak.mm)+' in 3 hours')+'  ·  Check drains':(total>=0.127?'Peak 3 hours  '+hour(peak.start)+'–'+hour(peak.end)+'  ·  '+amount(peak.mm):'Gusts to '+Math.round(max(frames,'gust'))+' mph  ·  '+frames[2].sky+' this evening'),400,438,21,748,'center');
  }
- label('% = peak hourly precip. chance   •   inches = rain per block   •   °F',13,471,16,600,'left');
- label('OPEN-METEO',786,471,16,146,'right');
+ const fetched=new Date().toLocaleString('en-US',{timeZone:zone,weekday:'short',hour:'numeric',minute:'2-digit'});
+ label('% = peak hourly chance  •  inches per block  •  °F',13,471,16,422,'left');
+ label('Open-Meteo  ·  Fetched '+fetched+' PT',786,471,16,342,'right');
  board.setAttribute('aria-label',title(date)+' '+amount(total)+' rain '+frames.map((f,i)=>times[i]+' '+amount(f.mm)).join(', '));
  board.dataset.ready='yes';
 }
-async function update(){
+async function update(retry=true){
  try{
   const [response]=await Promise.all([fetch('https://api.open-meteo.com/v1/forecast?latitude=37.743&longitude=-122.415&hourly=temperature_2m,weather_code,precipitation_probability,wind_gusts_10m,is_day,rain,showers&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=America%2FLos_Angeles&forecast_days=8&past_days=1&timeformat=unixtime',{cache:'no-store',signal:AbortSignal.timeout(12000)}),sprites.decode()]);
   if(!response.ok)throw Error('Forecast unavailable');
   const {hourly:a}=await response.json();
   paint(forecast(a,Date.now()));
  }catch(e){
+  if(retry){setTimeout(()=>update(false),1000);return;}
   console.error(e);bar(0,0,800,480,'white');label('Waffles Weather',400,205,60,700,'center','black','Georgia,serif');
-  label('Forecast unavailable. Retrying in a minute.',400,275,26,750);
+  label('Forecast unavailable. Check again next refresh.',400,275,26,750);
   board.dataset.ready='error';
  }
  setTimeout(update,board.dataset.ready==='yes'?900000:60000);
