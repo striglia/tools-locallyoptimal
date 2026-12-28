@@ -320,13 +320,16 @@ if (process.argv[2] !== 'audit' && !process.env.HN_TOOL) {
             assert.ok(tool.check(files).some(i=>i.code==='COVER' && i.level==='error'));
         });
     }
-    test('section links select the whole volume and unsupported URLs are rejected',()=>{
+    test('only known section links select the whole volume and other hosts use article mode',()=>{
         assert.equal(volume.parseSource('https://lettersfromayoungtechnologist.com/#introduction').kind,'letters');
         assert.equal(volume.parseSource('https://lettersfromayoungtechnologist.com/i-went-online.html#n28').kind,'letters');
         assert.equal(volume.parseSource('https://lettersfromayoungtechnologist.com/where-is-the-gourd').kind,'letters');
         assert.throws(()=>volume.parseSource('https://lettersfromayoungtechnologist.com/other.html'));
         assert.equal(volume.parseSource('50890747').kind,'hn');
-        assert.throws(()=>volume.parseSource('https://lettersfromayoungtechnologist.com.example.org/'));
+        assert.equal(volume.parseSource('https://lettersfromayoungtechnologist.com.example.org/').kind,'article');
+        assert.equal(volume.parseSource('https://news.ycombinator.com/item?id=50890747').kind,'hn');
+        assert.equal(volume.parseSource('https://news.ycombinator.com.example.org/item?id=5').kind,'article');
+        assert.throws(()=>volume.parseSource('https://news.ycombinator.com/item?id=abc'));
     });
     function letterPages() {
         const slugs = ['introduction','in-praise-of-craft','minding-body-minding-things',
