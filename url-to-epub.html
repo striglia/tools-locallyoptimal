@@ -4,6 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>URL → EPUB - Locally Optimal</title>
+    <meta name="description" content="Turn a public article or pasted text into an EPUB with a custom cover. Preview, download or share it with Kindle.">
+    <script defer src="vendor/readability/Readability.js"></script>
     <script>(function(){var t;try{t=localStorage.getItem('lo-theme')}catch{}if(t)document.documentElement.setAttribute('data-theme',t)})()</script>
     <style>
         :root {
@@ -53,8 +55,8 @@ body { max-width:820px; color:var(--tx); background:var(--bg); margin:40px auto;
         form { padding:22px; border:1px solid var(--bd); border-radius:12px; background:var(--bg2) }
         label { font-weight:600 }
         .row { display:flex; flex-wrap:wrap; gap:10px; margin:12px 0 }
-        input,button,.primary { font:inherit; border-radius:7px; padding:11px 15px }
-        input { flex:1 1 320px; min-width:0; background:var(--bg); color:inherit; border:1px solid var(--bd) }
+        input,textarea,button,.primary { font:inherit; border-radius:7px; padding:11px 15px }
+        input,textarea { flex:1 1 320px; min-width:0; background:var(--bg); color:inherit; border:1px solid var(--bd) }
         a,button { color:var(--accent) }
         button { cursor:pointer; padding:0; border:0; background:none; text-decoration:underline }
         .primary { display:inline-block; color:white; background:#075fc5; font-weight:600; text-decoration:none }
@@ -62,7 +64,41 @@ body { max-width:820px; color:var(--tx); background:var(--bg); margin:40px auto;
         .primary:disabled { opacity:.6; cursor:wait }
         .primary:hover { background:#064f9e }
         small,footer,#stats { color:var(--tx2); font-size:.93rem }
-        #status:empty { display:none }
+        .modes { display:flex; align-items:center; gap:3px; padding:3px; width:fit-content;
+            background:var(--bg3); border-radius:9px; margin-bottom:18px }
+        .modes button { padding:8px 15px; font-weight:600; font-size:.95rem;
+            color:var(--tx2); text-decoration:none }
+        .modes [aria-pressed=true] { background:var(--bg); color:var(--tx); box-shadow:0 1px 3px #0002 }
+        #clear { float:right; padding:8px 0 8px 8px }
+        #pasteFields input,textarea { display:block; width:100%; margin-top:5px }
+        .credits { display:grid; grid-template-columns:2fr 1fr; gap:14px; margin-bottom:12px }
+        textarea { resize:vertical; min-height:9em }
+        #source { width:100% }
+        .privacy { display:flex; align-items:baseline; gap:8px; margin-bottom:8px;
+            font-size:.92rem; font-weight:400; color:var(--tx2); cursor:pointer }
+        .privacy input { margin:0; flex:none; width:16px; height:16px; align-self:flex-start;
+            margin-top:3px; accent-color:#075fc5 }
+        #examples button { text-underline-offset:3px; padding-block:6px }
+        #feedback { border-left:4px solid var(--accent); padding:12px 14px; margin:12px 0;
+            background:var(--bg); border-radius:6px; scroll-margin:15px; overflow-wrap:anywhere }
+        #feedback[data-state="error"] { border-color:#dc3838; background:color-mix(in srgb,#ec4141 10%,var(--bg)) }
+        #feedback[data-state="ready"] { border-color:#209255 }
+        #status { margin:0; font-weight:600 }
+        #pasteFallback { margin-top:10px; padding:8px 14px }
+        #meter { display:block; height:8px; margin-top:8px }
+        #meter[hidden] { display:none }
+        [aria-invalid=true] { border-color:#dc3838; outline-color:#dc3838 }
+        #sourceNote { display:block; margin-top:16px }
+        .running { gap:12px; overflow-wrap:anywhere }
+        #previewLabel { flex:none }
+        #paper #article { font-size:1.6em }
+        @media (max-width:520px) {
+            body { margin:22px auto; padding:0 14px }
+            header { margin-bottom:18px }
+            .modes button { padding:9px 12px }
+            .credits { grid-template-columns:1fr; gap:10px }
+            #examples { display:block }
+        }
         progress { width:100%; accent-color:#ed600c }
         .steps { display:grid; grid-template-columns:repeat(3,1fr); list-style:none;
             margin:0 0 22px; padding:0; gap:12px }
@@ -149,24 +185,49 @@ body { max-width:820px; color:var(--tx); background:var(--bg); margin:40px auto;
         <path d="M23 19v29h10m-10-17h10m3 0v29h10" fill="none" stroke="white" stroke-width="2"/>
         <path d="M20 17h29m-16 14h18M33 48h13m0 12h8" stroke="white" stroke-width="4"/>
     </svg>
-    <div><h1>URL → EPUB</h1><p>Turn a discussion or an essay collection into a book for your reader.</p></div>
+    <div><h1>URL → EPUB</h1><p>Turn a web article or pasted text into a book for your reader.</p></div>
 </header>
 <main>
 <ol class="steps" aria-label="How to read on Kindle">
-    <li aria-current="step"><b>1. Build</b><small>Paste a supported URL.</small></li>
+    <li aria-current="step"><b>1. Build</b><small>Add a link or paste text.</small></li>
     <li><b>2. Share or download</b><small>Choose how to open the EPUB.</small></li>
     <li><b>3. Send to Kindle</b><small>Choose Kindle or upload the file.</small></li>
 </ol>
-<form id="form">
-    <button type="reset" style="float:right">Clear</button>
-    <label for="source">URL or Hacker News item ID</label>
-    <div class="row">
-        <input id="source" placeholder="https://lettersfromayoungtechnologist.com/" required autocomplete="off" autocapitalize="off">
-        <button class="primary" id="load">Build EPUB</button>
+<form id="form" novalidate>
+    <button id="clear" type="reset">Clear</button>
+    <div class="modes" role="group" aria-label="Source">
+        <button type="button" id="urlMode" aria-pressed="true" aria-controls="urlFields">From URL</button>
+        <button type="button" id="pasteMode" aria-pressed="false" aria-controls="pasteFields">Paste text</button>
     </div>
-    <small>Try <button type="button" id="letters">Letters from a Young Technologist · Vol. II</button> or <button type="button" id="example">Ask HN: How do you deal with AI anxiety?</button></small>
-    <p id="status" role="status"></p>
-    <progress id="meter" hidden aria-label="Comments loaded"></progress>
+    <div id="urlFields">
+        <label for="source">Public URL</label>
+    </div>
+    <div id="pasteFields" hidden>
+        <div class="credits">
+            <label>Title <small>(optional)</small><input id="pasteTitle" maxlength="300" autocomplete="off"></label>
+            <label>Author <small>(optional)</small><input id="pasteAuthor" maxlength="160" autocomplete="off"></label>
+        </div>
+        <label for="pasteText">Article text</label>
+        <textarea id="pasteText" rows="7" placeholder="Paste the text you want to read…" aria-describedby="status" spellcheck="false" autocomplete="off"></textarea>
+        <small>Your text stays in this browser. No link or account needed.</small>
+    </div>
+    <div class="row">
+        <input id="source" placeholder="https://example.com/article" inputmode="url" aria-describedby="readerNote status" spellcheck="false" autocomplete="off" autocapitalize="off">
+        <button class="primary" type="submit" id="load">Build EPUB</button>
+    </div>
+    <div id="feedback" hidden>
+        <p id="status" role="status" aria-atomic="true"></p>
+        <progress id="meter" hidden aria-label="Build progress"></progress>
+        <button type="button" class="primary" id="pasteFallback" hidden>Paste article text</button>
+    </div>
+    <div id="urlOptions">
+        <label class="privacy"><input id="useReader" type="checkbox" checked>
+            <span id="readerNote">If direct access fails, send the full URL to Jina Reader. For private pages, use Paste text.</span>
+        </label>
+        <small id="examples">Try <button type="button" id="essay" title="On Self-Respect by Joan Didion">an essay</button> ·
+            <button type="button" id="example" title="Hacker News discussion">a discussion</button> ·
+            <button type="button" id="letters" title="Letters from a Young Technologist, Vol. II">a collection</button></small>
+    </div>
 </form>
 <details id="checks" hidden></details>
 <section id="result" hidden>
@@ -195,7 +256,7 @@ body { max-width:820px; color:var(--tx); background:var(--bg); margin:40px auto;
         <div class="book" id="paper" role="region" aria-labelledby="previewLabel" tabindex="0"></div>
     </div>
 </section>
-<small>Supports Hacker News discussions and Letters from a Young Technologist, Vol. II. Any section link builds the whole volume. Your browser creates the book and cover locally. You can replace the artwork before sharing.</small>
+<small id="sourceNote">Your browser builds the EPUB and cover locally. Check the preview before sharing. Some sites limit how much text is available.</small>
 </main>
 <footer><a href="index.html">← Back to tools</a></footer>
 <script>
@@ -205,6 +266,7 @@ const hn = 'https://news.ycombinator.com/item?id=';
 const api = 'https://hacker-news.firebaseio.com/v0/item/';
 const meter = $('meter');
 let active, fileURL, shareFile, currentBook;
+let pasting = false;
 
 function parseID(value) {
     let text = value.trim();
@@ -242,7 +304,7 @@ async function fetchTree(id, signal) {
     const root = await request(id, signal);
     signal.throwIfAborted();
     if (!root?.title || !['story','poll','job'].includes(root.type))
-        throw Error('Enter the original story or Ask HN link, rather than a comment.');
+        throw Error('Enter the link to the original Hacker News story or discussion.');
     const items = new Map([[id,root]]);
     const queue = [], seen = new Set([id]);
     function enqueue(parent) {
@@ -254,6 +316,7 @@ async function fetchTree(id, signal) {
         }
     }
     enqueue(root);
+    meter.setAttribute('aria-label','Comments loaded');
     meter.hidden = false;
     meter.max = Math.max(1, root.descendants || 0, queue.length);
     meter.value = 0;
@@ -779,15 +842,199 @@ const letterSlugs = ['introduction','in-praise-of-craft','minding-body-minding-t
     'where-is-the-gourd','i-went-online','editorial-acknowledgement'];
 
 function parseSource(value) {
-    try {
-        const u = new URL(value);
-        if (['https:','http:'].includes(u.protocol) && u.host==='lettersfromayoungtechnologist.com'
-            && !u.username && !u.password &&
-            (u.pathname==='/' || letterSlugs.includes(u.pathname.slice(1).replace(/(?:\.html|\/)$/,''))))
+    const text = value.trim();
+    if (/^\d+$/.test(text)) {
+        try { return {kind:'hn',id:parseID(text)}; }
+        catch { throw Error('Enter a valid Hacker News item ID.'); }
+    }
+    let u;
+    try { u = new URL(text); } catch {}
+    if (!u || !/^https?:\/\//i.test(text) || !/^https?:$/.test(u.protocol))
+        throw Error('Enter a full article URL starting with https:// or switch to Paste text.');
+    // Limit link imports to public names. Never forward credentials, local addresses
+    // or common signed links to the optional reader.
+    const host = u.hostname.replace(/\.$/,'');
+    if (u.username || u.password || u.port || !host.includes('.') ||
+        /(?:^|\.)(?:localhost|local|internal|lan|home|arpa|onion|\d+)$/i.test(host) ||
+        [...u.searchParams.keys()].some(k=>/^(?:.*[_-])?(?:token|auth|key|secret|signature|sig|password|jwt)$/i.test(k)))
+        throw Error('Use a public article link without credentials or access keys. For private pages, paste the text.');
+    if (host==='news.ycombinator.com') {
+        try { return {kind:'hn',id:parseID(text)}; }
+        catch { throw Error('Use the Hacker News discussion link or its numeric item ID.'); }
+    }
+    if (host==='lettersfromayoungtechnologist.com') {
+        if (u.pathname==='/' || letterSlugs.includes(u.pathname.slice(1).replace(/(?:\.html|\/)$/,'')))
             return {kind:'letters'};
-    } catch {}
-    try { return {kind:'hn',id:parseID(value)}; }
-    catch { throw Error('Use a Hacker News item URL or ID, or a link to Letters from a Young Technologist, Vol. II.'); }
+        throw Error('Use a section link from Letters from a Young Technologist, Vol. II.');
+    }
+    u.hash = '';
+    return {kind:'article',url:u.href};
+}
+
+function extractArticle(html,url) {
+    // Use a detached document without a browsing context. Nothing from the
+    // publisher is inserted into the live page or rendered as raw HTML.
+    const doc = document.implementation.createHTMLDocument('');
+    doc.documentElement.innerHTML = html;
+    const discard = 'base,link,style,script:not([type="application/ld+json"]),noscript,iframe,object,'+
+        'embed,svg,canvas,img,video,audio,picture,source,nav,aside,footer,form,[hidden],[aria-hidden="true"],'+
+        '[role="complementary"],[role="navigation"],[class*="newsletter-signup" i],'+
+        '[class*="newsletter-subscribe" i],[class*="recirc-" i],[data-most-popular-id]';
+    for (const el of doc.querySelectorAll(discard)) el.remove();
+    for (const el of doc.querySelectorAll('figure')) {
+        if (!el.querySelector('blockquote,pre,code,table')) el.remove();
+    }
+    const base = doc.createElement('base');
+    base.href = url;
+    doc.head.prepend(base);
+    const page = new Readability(doc,{maxElemsToParse:50000,serializer:el=>el}).parse();
+    const compact = text => (text || '').trim().replace(/\s+/g,' ');
+    const title = compact(page?.title);
+    const text = compact(page?.textContent);
+    if (!page || text.length<120 || /^(just a moment|access denied|sign in|verify (that )?you are human|captcha|page not found|403 forbidden|attention required)\b/i.test(title) ||
+        (text.length<1500 && /enable javascript and cookies|subscribe to (?:continue|keep) reading|sign in to (?:continue|keep) reading|checking your browser/i.test(text)))
+        throw Error('No readable article found.');
+    return {url,body:page.content,title:title.slice(0,300) || new URL(url).hostname,
+        author:compact(page.byline).replace(/^by\s+/i,'').slice(0,160)};
+}
+
+async function articleHTML(response) {
+    // Bound the decoded bytes even when a compressed page has no Content-Length.
+    const limit = 6*1024*1024;
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let size = 0, html = '';
+    while (true) {
+        const {done,value} = await reader.read();
+        if (done) return html+decoder.decode();
+        size += value.byteLength;
+        if (size>limit) {
+            await reader.cancel();
+            throw Error('This page is larger than 6 MB. Paste just the article text.');
+        }
+        html += decoder.decode(value,{stream:true});
+    }
+}
+
+async function fetchArticle(url,signal) {
+    if (typeof Readability!=='function') throw Error('The article reader did not load. Reload the tool or paste the text.');
+    const host = new URL(url).hostname;
+    const allowReader = $('useReader').checked;
+    for (const remote of allowReader ? [false,true] : [false]) {
+        const service = remote ? 'Jina Reader' : host;
+        feedback('loading',remote ? 'Trying Jina Reader for '+host+'…' : 'Reading '+host+'…');
+        let response;
+        try {
+            response = await fetch(remote ? 'https://r.jina.ai/'+url : url,{
+                credentials:'omit',referrerPolicy:'no-referrer',
+                headers:remote ? {'X-Respond-With':'html'} : {},
+                signal:AbortSignal.any([signal,AbortSignal.timeout(remote ? 35000 : 10000)])
+            });
+        } catch (error) {
+            signal.throwIfAborted();
+            if (!remote && allowReader) continue;
+            if (error.name==='TimeoutError') throw Error(service+' took too long. Try again or paste the text.');
+            throw Error(remote ? 'Couldn’t load '+host+' through Jina Reader. Check the link or paste the text.' :
+                'Couldn’t read '+host+' directly. Enable Jina Reader for public links or paste the text.');
+        }
+        signal.throwIfAborted();
+        if (response.status===429) throw Error(service+' is rate limiting requests. Try again later or paste the text.');
+        if (!response.ok) throw Error(service+' returned HTTP '+response.status+'. Check the link or paste the text.');
+        if (!/^(?:text\/(?:html|plain)|application\/xhtml\+xml)\b/i.test(response.headers.get('content-type') || ''))
+            throw Error('This link does not point to a web article. Paste its text instead.');
+        let html;
+        try { html = await articleHTML(response); }
+        catch (error) {
+            signal.throwIfAborted();
+            if (error.name==='Error') throw error;
+            throw Error('Couldn’t finish reading the page. Try again or paste the text.');
+        }
+        signal.throwIfAborted();
+        feedback('loading','Finding the article text…');
+        try {
+            return extractArticle(html,remote ? url : response.url || url);
+        } catch {
+            if (!remote && allowReader) continue;
+            throw Error('No readable article found on '+host+'. The page may require a login or a subscription.');
+        }
+    }
+}
+
+function pastedArticle() {
+    const text = $('pasteText').value.trim();
+    if (!text) throw Error('Paste the text you want in your EPUB.');
+    if (text.length>1000000) throw Error('Paste up to one million characters per book.');
+    const body = document.createElement('div');
+    for (const line of text.split(/\n+/)) {
+        if (!line.trim()) continue;
+        const p = document.createElement('p');
+        p.textContent = line.trim();
+        body.append(p);
+    }
+    const title = $('pasteTitle').value.trim() || Array.from(body.firstChild.textContent).slice(0,80).join('');
+    return {title,author:$('pasteAuthor').value.trim(),url:'',body};
+}
+
+// Readability finds the article, but its HTML is still untrusted. Build the
+// preview and the book from the same small set of elements and safe links.
+function makeArticle({title,author='',url='',body}) {
+    const skip = new Set(('script style template noscript iframe object embed svg math audio video '+
+        'form button input select textarea nav footer aside figcaption').split(' '));
+    const blocks = new Set('p div h2 h3 h4 h5 h6 blockquote pre ul ol li dl dt dd'.split(' '));
+    const inline = new Set('i em b strong code kbd samp sub sup s u mark q'.split(' '));
+    const plain = [];
+    const normalize = value => value.trim().replace(/\s+/g,' ').toLowerCase();
+    const heading = normalize(title);
+    function render(node) {
+        if (node.nodeType===3) {
+            plain.push(node.data);
+            return xml(node.data);
+        }
+        if (node.nodeType!==1 || node.namespaceURI!=='http://www.w3.org/1999/xhtml' ||
+            node.hasAttribute('hidden') || node.getAttribute('aria-hidden')==='true') return '';
+        let tag = node.localName;
+        if (skip.has(tag)) return '';
+        if (tag==='br' || tag==='hr') {
+            plain.push(' ');
+            return '<'+tag+'/>';
+        }
+        if (/^h[1-6]$/.test(tag) && normalize(node.textContent)===heading) return '';
+        if (tag==='h1') tag='h2';
+        if (['article','section','main','tr'].includes(tag)) tag='div';
+        const block = blocks.has(tag);
+        if (block) plain.push(' ');
+        const inside = Array.from(node.childNodes,render).join('');
+        if (block) plain.push(' ');
+        if (tag==='td' || tag==='th') {
+            plain.push(' ');
+            return inside+' ';
+        }
+        if (tag==='a' && node.getAttribute('href')?.trim() && inside.trim()) {
+            try {
+                const target = new URL(node.getAttribute('href'),url || undefined);
+                const href = webLink(target.href);
+                if (href && !target.username && !target.password)
+                    return '<a href="'+href+'">'+inside+'</a>';
+            } catch {} // Keep the link text even when its destination is malformed.
+        }
+        if ((!block && !inline.has(tag)) || !inside.trim()) return inside;
+        return '<'+tag+'>'+inside+'</'+tag+'>';
+    }
+    const content = Array.from(body.childNodes,render).join('');
+    const words = plain.join('').match(/\S+/g)?.length || 0;
+    if (!words) throw Error('No readable text found. Try pasting the article text.');
+    const source = webLink(url);
+    const site = source ? new URL(url).hostname.replace(/^www\./,'') : '';
+    const {page,finish} = publication({title,series:site.toUpperCase() || 'PERSONAL EDITION',
+        edition:'ARTICLE',byline:author});
+    const name = xml(title);
+    const credits = [xml(author),source && '<a href="'+source+'">'+xml(site)+'</a>'].filter(Boolean);
+    const preview = '<h1 id="article">'+name+'</h1>'+
+        (credits.length ? '<p class="meta">'+credits.join(' · ')+'</p>' : '') + content;
+    page('start.xhtml',name,'<main>'+preview+'</main>');
+    return finish({title:name,creator:xml(author || site || 'Unknown'),identifier:source ? url : crypto.randomUUID(),
+        contents:'<li><a href="start.xhtml#article">'+name+'</a></li>',preview,
+        stats:[author,words.toLocaleString()+(words===1?' word':' words')].filter(Boolean).join(' · ')});
 }
 
 // Read the publisher's data literals without running the site's JavaScript.
@@ -913,9 +1160,11 @@ async function fetchLetters(signal) {
         return r;
     };
     const html = await (await get('')).text();
+    signal.throwIfAborted();
     $('status').textContent = 'Reading the full collection…';
     const data = html.includes('<script type="application/json" id="content">')
         ? readLetters(html) : await readLetterPages(get);
+    signal.throwIfAborted();
     const names = new Set(['dilemma.png',...data.chapters.map(c=>c.person.image),...data.board.map(p=>p.image)]);
     meter.max = names.size;
     meter.value = 0;
@@ -1134,7 +1383,7 @@ function prepareExport(blob,name) {
     $('share').hidden = !shareFile;
     $('download').classList.toggle('primary',!shareFile);
     $('exportNote').textContent = shareFile ? shareHint : downloadHint;
-    $('status').textContent = shareFile ? 'Ready to share or download.' : 'Ready to download.';
+    feedback('ready',shareFile ? 'EPUB ready to share or download.' : 'EPUB ready to download.');
 }
 
 async function shareBook() {
@@ -1180,23 +1429,64 @@ function reset() {
     $('result').hidden = meter.hidden = true;
     $('status').textContent = '';
     $('status').setAttribute('role','status');
+    $('feedback').hidden = $('pasteFallback').hidden = true;
+    for (const el of [$('source'),$('pasteText')]) el.removeAttribute('aria-invalid');
     $('load').textContent = 'Build EPUB';
+}
+
+function feedback(state,message) {
+    const box = $('feedback');
+    box.hidden = false;
+    box.dataset.state = state;
+    $('status').setAttribute('role',state==='error' ? 'alert' : 'status');
+    $('status').textContent = message;
+    if (state==='loading') {
+        meter.setAttribute('aria-label','Build progress');
+        meter.removeAttribute('value');
+    }
+    meter.hidden = state!=='loading';
+    $('pasteFallback').hidden = state!=='error' || pasting;
+    if (state==='error' || (state==='ready' && active)) box.scrollIntoView?.({block:'nearest'});
+}
+
+function switchMode(paste) {
+    if (pasting===paste) return;
+    reset();
+    pasting = paste;
+    $('urlMode').setAttribute('aria-pressed',String(!paste));
+    $('pasteMode').setAttribute('aria-pressed',String(paste));
+    $('urlFields').hidden = $('source').hidden = $('urlOptions').hidden = paste;
+    $('pasteFields').hidden = !paste;
+    $(paste ? 'pasteText' : 'source').focus();
 }
 
 async function run() {
     reset();
     const control = new AbortController();
+    const signal = control.signal;
     active = control;
     $('load').textContent = 'Cancel';
-    $('status').textContent = 'Loading source…';
+    document.activeElement?.blur();
+    feedback('loading','Preparing your book…');
     try {
-        const {kind,id} = parseSource($('source').value);
-        const letters = kind==='letters';
-        const data = letters ? await fetchLetters(control.signal) : await fetchTree(id,control.signal);
-        control.signal.throwIfAborted();
-        const book = letters ? makeLetters(data) : makeBook(data);
-        $('publication').textContent = letters ? 'Letters · Vol. II' : 'Hacker News';
-        $('previewLabel').textContent = letters ? 'Introduction' : 'Thread preview';
+        const {kind,id,url} = pasting ? {kind:'paste'} : parseSource($('source').value);
+        const letters = kind==='letters', discussion = kind==='hn';
+        let data;
+        if (discussion) {
+            feedback('loading','Loading the discussion…');
+            data = await fetchTree(id,signal);
+        } else if (letters) {
+            feedback('loading','Loading the full collection…');
+            data = await fetchLetters(signal);
+        } else {
+            data = pasting ? pastedArticle() : await fetchArticle(url,signal);
+        }
+        signal.throwIfAborted();
+        feedback('loading','Building the cover and checking your EPUB…');
+        const book = letters ? makeLetters(data) : discussion ? makeBook(data) : makeArticle(data);
+        $('publication').textContent = letters ? 'Letters · Vol. II' : discussion ? 'Hacker News' :
+            pasting ? 'Pasted text' : new URL(data.url).hostname;
+        $('previewLabel').textContent = letters ? 'Introduction' : discussion ? 'Thread preview' : 'Book preview';
         displayChecks(book.issues);
         if (!book.blob) throw Error('EPUB build stopped. See the file and target details below.');
         $('paper').innerHTML = book.preview;
@@ -1207,12 +1497,15 @@ async function run() {
                 if (first) first.remove();
                 else a.replaceWith(a.textContent);
             }
-            else if (href.startsWith('start.xhtml')) a.href = hn + id;
+            else if (discussion && href.startsWith('start.xhtml')) a.href = hn + id;
             else if (!href.startsWith('#')) { a.target='_blank'; a.rel='noreferrer'; }
         }
-        $('title').textContent = letters ? lettersTitle : data.root.title;
+        const title = letters ? lettersTitle : discussion ? data.root.title : data.title;
+        $('title').textContent = title;
         $('stats').textContent = book.stats;
-        book.name = letters ? 'Letters-from-a-Young-Technologist-Vol-II.epub' : 'HN-' + id + '.epub';
+        const slug = Array.from(title.replace(/[^\p{L}\p{N}]+/gu,'-')).slice(0,60).join('').replace(/^-|-$/g,'');
+        book.name = letters ? 'Letters-from-a-Young-Technologist-Vol-II.epub' :
+            discussion ? 'HN-' + id + '.epub' : (slug || 'Article')+'.epub';
         book.variant = 0;
         prepareExport(book.blob,book.name);
         showCover(book.cover,false);
@@ -1220,11 +1513,12 @@ async function run() {
         $('result').hidden = false;
         $('paper').scrollTop = 0;
         step(2);
+        if (window.innerWidth<=620) $('result').scrollIntoView?.({block:'start'});
     } catch (error) {
-        if (!control.signal.aborted) {
+        if (!signal.aborted) {
             control.abort();
-            $('status').setAttribute('role','alert');
-            $('status').textContent = error.message;
+            $(pasting ? 'pasteText' : 'source').setAttribute('aria-invalid','true');
+            feedback('error',error.message || 'Could not build your EPUB. Please try again.');
         }
     } finally {
         if (active === control) {
@@ -1240,14 +1534,34 @@ $('download').onclick = () => {
     step(3);
     $('exportNote').textContent = downloadHint;
 };
-$('form').onsubmit = event => { event.preventDefault(); active ? reset() : run(); };
-$('form').onreset = reset;
-$('source').oninput = reset;
+$('form').onsubmit = event => {
+    event.preventDefault();
+    if (active) {
+        reset();
+        feedback('idle','Build canceled.');
+    } else run();
+};
+$('form').onreset = event => {
+    event.preventDefault();
+    reset();
+    for (const id of ['source','pasteText','pasteTitle','pasteAuthor']) $(id).value = '';
+    $(pasting ? 'pasteText' : 'source').focus();
+};
+$('form').oninput = event => { if (active || event.target!==$('useReader')) reset(); };
+$('urlMode').onclick = () => switchMode(false);
+$('pasteMode').onclick = $('pasteFallback').onclick = () => switchMode(true);
 $('example').onclick = () => { $('source').value = hn + '50890747'; run(); };
 $('letters').onclick = () => { $('source').value = lettersURL+'#introduction'; run(); };
+$('essay').onclick = () => { $('source').value = 'https://www.vogue.com/article/joan-didion-self-respect-essay-1961'; run(); };
 const params = new URLSearchParams(location.search);
 const initial = params.get('url') || params.get('id');
-if (initial) { $('source').value = initial; run(); }
+if (initial) {
+    $('source').value = initial;
+    // Keep trusted legacy shortcuts. Opening a link must never relay an arbitrary URL.
+    try { if (parseSource(initial).kind!=='article') run(); }
+    catch { feedback('error','Check the link or paste the article text.'); }
+}
+
 </script>
 </body>
 </html>

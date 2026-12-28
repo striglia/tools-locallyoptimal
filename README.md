@@ -1,26 +1,27 @@
 # Tools - Locally Optimal
 
-A collection of small, client-side tools hosted on GitHub Pages. Each tool runs entirely in your browser—no data is sent to any server.
+A collection of small, client-side tools hosted on GitHub Pages. See the [colophon](colophon.html) for the public data services used by individual tools.
 
 Inspired by [Simon Willison's tools](https://tools.simonwillison.net/).
 
 ## Live Site
 
-🚧 **Coming soon:** `tools.locallyoptimal.com` (pending GitHub Pages configuration)
+[tools.locallyoptimal.com](https://tools.locallyoptimal.com/)
 
 ## Current Tools
 
 - **[JSON Formatter](json-formatter.html)** - Format and validate JSON with syntax highlighting
 - **[Base64 Encoder/Decoder](base64-encoder.html)** - Encode and decode text to/from Base64
+- **[URL → EPUB](url-to-epub.html)** - Build books from public articles, discussions, collections or pasted text. The optional Jina Reader fallback receives public URLs. Pasted text and cover images stay local.
 
 ## Architecture
 
-Each tool is a **standalone HTML file** with embedded JavaScript and CSS. This approach offers:
+Each tool has an HTML entry point with embedded JavaScript and CSS. URL → EPUB also uses the unmodified `Readability.js` from [@mozilla/readability 0.6.0](https://www.npmjs.com/package/@mozilla/readability/v/0.6.0) in `vendor/readability/` under the Apache 2.0 license.
 
 - ✅ No build process required
-- ✅ No dependencies or frameworks
+- ✅ No package installation needed to use the tools
 - ✅ Easy to add new tools (just add a new `.html` file)
-- ✅ Works offline (after first load)
+- ✅ Local conversions work offline once the required files are loaded
 - ✅ Fast and simple
 
 ## Adding a New Tool
@@ -91,7 +92,7 @@ Commits to `main` automatically deploy to GitHub Pages (once configured).
 
 - **Client-side only** - No server-side code; all tools run in the browser
 - **No build process** - Plain HTML/CSS/JS; no webpack, no npm
-- **Single-file tools** - Each tool is self-contained in one HTML file
+- **Small tools** - Keep each tool in one HTML file when practical
 - **Progressive enhancement** - Works without JavaScript where possible
 - **Privacy-first** - No analytics, no tracking, no data collection
 
