@@ -68,6 +68,15 @@ function title(date,short=false){
  return new Date(date+'T12:00Z').toLocaleDateString('en-US',{timeZone:zone,weekday:short?'short':'long',month:'short',day:'numeric'}).toUpperCase();
 }
 const inch=mm=>mm>=25.4-1e-8;
+// Compare unrounded daily totals in millimeters: exactly one inch is yellow.
+function rainSeverity(mm){
+ return mm>25.4+1e-8?'red':mm>=12.7-1e-8?'yellow':'white';
+}
+function upcomingRain(days,todayIndex){
+ // Tomorrow takes precedence; otherwise surface the earliest qualifying forecast day.
+ // The lookahead is relative to the actual local date, including after the evening rollover.
+ return days.slice(todayIndex+1).find(d=>d&&rainSeverity(d.total)!=='white');
+}
 const amount=mm=>mm>0&&mm<0.127?'<0.01″':(mm/25.4).toFixed(2)+'″';
 const sum=rows=>rows.reduce((s,r)=>s+r.mm,0);
 const max=(rows,k)=>Math.max(...rows.map(r=>r[k]));
@@ -105,15 +114,16 @@ function forecast(a,now){
   return {date,frames,total,peak,hi:max(day,'temp'),alert:inch(total)||inch(peak.mm)};
  });
  const clock=local(now);
- let i=dates.indexOf(clock.date);
+ const todayIndex=dates.indexOf(clock.date);
+ let i=todayIndex;
  if(!days[i])throw Error('Missing forecast');
  // Keep an active evening storm on screen, but retire a daytime alert after rain ends.
  const remaining=rows.filter(r=>r.date===clock.date&&r.hr>=clock.hr);
  if(clock.hr>=18&&!(days[i].alert&&(days[i].frames[2].hot||sum(remaining)>=0.127)))i++;
  const day=days[i];
  if(!day)throw Error('Missing forecast');
- const next=days.slice(i+1,i+3).find(d=>d?.alert);
- return {...day,next,prev:days[i-1]};
+ const next=upcomingRain(days,todayIndex);
+ return {...day,next,prev:days[i-1],today:clock.date};
 }
 function summary(d){
  const {frames:f,prev,total,hi}=d;
@@ -127,8 +137,112 @@ function summary(d){
  if(max(f,'gust')>=25)return 'Dry, with gusts to '+Math.round(max(f,'gust'))+' mph. Ears down!';
  return 'Dry · '+f[1].sky.toLowerCase()+' by midday · high '+hi+'°F';
 }
+// Keep holiday decorations independent of the weather/time-of-day sprite selection.
+// Pacific calendar date, rather than UTC or the browser timezone (YYYY-MM-DD).
+function holidayFor(date){
+ const [year,month,day]=date.split('-').map(Number);
+ if((month===12&&day===31)||(month===1&&day<=2))return 'new-year';
+ if(month===2&&day>=13&&day<=15)return 'valentine';
+ // Gregorian Easter (Meeus/Jones/Butcher computus), with the adjacent days.
+ const a=year%19,b=Math.floor(year/100),z=year%100,
+  h=(19*a+b-Math.floor(b/4)-Math.floor((b-Math.floor((b+8)/25)+1)/3)+15)%30,
+  l=(32+2*(b%4)+2*Math.floor(z/4)-h-z%4)%7,
+  n=h+l-7*Math.floor((a+11*h+22*l)/451)+114;
+ const easter=Date.UTC(year,Math.floor(n/31)-1,n%31+1);
+ if(Math.abs(Date.parse(date)-easter)<=86400000)return 'easter';
+ if(month===7&&day>=3&&day<=5)return 'july-fourth';
+ if((month===10&&day>=29)||(month===11&&day===1))return 'halloween';
+ const novFirst=new Date(Date.UTC(year,10,1)).getUTCDay();
+ const thanksgiving=22+(4-novFirst+7)%7;
+ if(month===11&&day>=thanksgiving-1&&day<=thanksgiving+1)return 'thanksgiving';
+ if(month===12&&day>=23&&day<=26)return 'christmas';
+ return null;
+}
+// The sprite is drawn at panel x+32..222. Use the 28px clear side gutters,
+// so even the fullest rainy/night sprites remain exactly intact.
+function paintHoliday(c,theme,x,y,slot){
+ if(!theme)return;
+ const ink='black',red='red',yellow='#ffda00',green='#008c2a',blue='#075ad7';
+ const shape=(points,fill,stroke=ink)=>{
+  c.beginPath();points.forEach(([a,b],i)=>i?c.lineTo(a,b):c.moveTo(a,b));c.closePath();
+  c.fillStyle=fill;c.fill();c.strokeStyle=stroke;c.stroke();
+ };
+ const line=(points,color=ink)=>{
+  c.beginPath();points.forEach(([a,b],i)=>i?c.lineTo(a,b):c.moveTo(a,b));
+  c.strokeStyle=color;c.stroke();
+ };
+ const circle=(a,b,r,fill,stroke=ink)=>{
+  c.beginPath();c.arc(a,b,r,0,Math.PI*2);c.fillStyle=fill;c.fill();
+  if(stroke){c.strokeStyle=stroke;c.stroke();}
+ };
+ const star=(fill,r=10)=>{
+  shape(Array.from({length:10},(_,i)=>[(i%2?r*.43:r)*Math.sin(i*Math.PI/5),-(i%2?r*.43:r)*Math.cos(i*Math.PI/5)]),fill);
+ };
+ const burst=(color)=>{
+  for(let i=0;i<8;i++){
+   const a=i*Math.PI/4;
+   line([[Math.cos(a)*4,Math.sin(a)*4],[Math.cos(a)*10,Math.sin(a)*10]],color);
+  }
+  circle(0,0,2.4,yellow,ink);
+ };
+ const partyHat=()=>{
+  shape([[-10,9],[0,-9],[10,9]],yellow);
+  line([[-7,3],[6,3]],red);line([[-3,-3],[3,-3]],blue);
+  circle(0,-10,2.5,red);
+ };
+ const heart=()=>{
+  c.beginPath();c.moveTo(0,9);c.bezierCurveTo(-20,-3,-7,-15,0,-6);
+  c.bezierCurveTo(7,-15,20,-3,0,9);c.fillStyle=red;c.fill();c.strokeStyle=ink;c.stroke();
+ };
+ const egg=()=>{
+  c.beginPath();c.ellipse(0,0,7,10,0,0,Math.PI*2);c.fillStyle=yellow;c.fill();
+  c.strokeStyle=ink;c.stroke();line([[-6,1],[-3,-2],[0,1],[3,-2],[6,1]],blue);
+ };
+ const flower=()=>{
+  for(let i=0;i<5;i++){let a=i*Math.PI*2/5;circle(Math.cos(a)*5,Math.sin(a)*5,3.5,red);}
+  circle(0,0,3,yellow);line([[0,7],[0,11]],green);
+ };
+ const pumpkin=()=>{
+  c.beginPath();c.ellipse(0,1,10,8,0,0,Math.PI*2);c.fillStyle=yellow;c.fill();c.strokeStyle=ink;c.stroke();
+  line([[0,-7],[1,-11],[5,-10]],green);shape([[-5,-1],[-2,-4],[-1,0]],ink);
+  shape([[2,0],[3,-4],[6,-1]],ink);line([[-5,4],[-2,6],[1,4],[4,6],[6,4]],ink);
+ };
+ const leaf=()=>{
+  shape([[0,-11],[3,-5],[7,-8],[6,-1],[11,1],[3,5],[1,8],[-3,5],[-10,1],[-5,-2],[-7,-7],[-3,-5]],red);
+  line([[0,-6],[0,11]],ink);
+ };
+ const tree=()=>{
+  shape([[0,-11],[9,0],[5,0],[11,8],[-11,8],[-5,0],[-9,0]],green);
+  circle(-3,3,2,red,null);circle(4,5,2,yellow,null);line([[0,8],[0,11]],ink);
+ };
+ const present=()=>{
+  shape([[-9,-5],[9,-5],[9,9],[-9,9]],red);
+  line([[0,-5],[0,9]],yellow);line([[-9,0],[9,0]],yellow);
+  line([[0,-5],[-8,-10],[-3,-11],[0,-5],[8,-10],[3,-11],[0,-5]],ink);
+ };
+ const motifs={
+  'new-year':[()=>burst(red),partyHat,()=>burst(blue)],
+  valentine:[heart,heart,()=>star(yellow)],
+  easter:[egg,flower,egg],
+  'july-fourth':[()=>star(blue),()=>burst(red),()=>star(yellow)],
+  halloween:[pumpkin,()=>star(yellow),pumpkin],
+  thanksgiving:[leaf,()=>star(yellow),leaf],
+  christmas:[tree,present,()=>star(yellow)]
+ }[theme];
+ if(!motifs)return;
+ c.save();c.lineWidth=1.7;c.lineJoin='round';c.lineCap='round';
+ // Stagger accents panel-to-panel; two icons per drawing, not a sticker over the dog.
+ const places=[[17,24+slot*8],[237,160-slot*8]];
+ places.forEach(([px,py],i)=>{
+  c.save();c.translate(x+px,y+py);motifs[(slot+i)%motifs.length]();c.restore();
+ });
+ c.restore();
+}
+
 function paint(d){
  const {date,frames,total,peak,alert,next}=d;
+ const holiday=holidayFor(d.today);
+ board.dataset.holiday=holiday||'';
  bar(0,0,800,480,'white');
  label('Waffles Weather',13,51,56,450,'left','black','Georgia,serif');
  label('BERNAL HEIGHTS',786,24,19,250,'right','blue');
@@ -142,26 +256,34 @@ function paint(d){
   label((hot?'!  ':'')+times[i],x+127,102,23,235,'center','white');
   bar(x+4,111,246,264,'white');
   c.drawImage(sprites,tile%5*w,Math.floor(tile/5)*h,w,h,x+32,111,190,190);
+  paintHoliday(c,holiday,x,111,i);
   if(hot)bar(x+4,301,246,74,'yellow');
   label(lo===hi?hi+'°':lo+'–'+hi+'°',x+12,327,24,95,'left');
   label(sky,x+241,327,22,128,'right');
   label(pop+'%',x+12,361,25,71,'left','blue');
   label(amount(mm)+' rain',x+242,362,hot?30:26,152,'right',ink);
  });
- bar(12,385,776,63,alert?'red':next?'yellow':'white');
- const color=alert?'white':'black';
+ // Bottom color is about upcoming rain, not today's alert; today's panels retain red/yellow.
+ const tone=next?rainSeverity(next.total):'white';
+ const color=tone==='red'?'white':'black';
+ const warningColor=tone==='white'?'red':color;
+ const aheadAmount=next&&(tone==='red'&&amount(next.total)==='1.00″'?'>1.00″':amount(next.total));
+ const ahead=next?(tone==='red'?'HEAVY RAIN AHEAD':'RAIN AHEAD')+'  ·  '+title(next.date,true)+'  ·  '+aheadAmount+' total  ·  Check drains':'';
+ bar(12,385,776,63,tone);
+ board.dataset.rainBanner=tone;
+ board.dataset.rainAheadDate=next?.date||'';
  if(alert){
   const blocks=frames.map((f,i)=>inch(f.mm)?times[i]:'').filter(Boolean);
-  label('!  HEAVY RAIN  ·  '+amount(total)+' total'+(blocks.length?'  ·  '+blocks.join(' + '):inch(peak.mm)?'  ·  3-HOUR BURST':'  ·  DAILY TOTAL'),400,411,25,750,'center',color);
-  label('Check drains  ·  Peak 3 hours  '+hour(peak.start)+'–'+hour(peak.end)+'  ·  '+amount(peak.mm),400,438,21,747,'center',color);
+  label('!  HEAVY RAIN  ·  '+amount(total)+' total'+(next?'  ·  Peak 3h '+amount(peak.mm):blocks.length?'  ·  '+blocks.join(' + '):inch(peak.mm)?'  ·  3-HOUR BURST':'  ·  DAILY TOTAL'),400,411,25,750,'center',warningColor);
+  label(ahead||'Check drains  ·  Peak 3 hours  '+hour(peak.start)+'–'+hour(peak.end)+'  ·  '+amount(peak.mm),400,438,21,747,'center',color);
  }else{
-  label(amount(total)+' total  ·  '+summary(d),400,411,24,752,'center');
-  label(next?'RAIN AHEAD  ·  '+title(next.date,true)+'  ·  '+(inch(next.total)?amount(next.total)+' total':amount(next.peak.mm)+' in 3 hours')+'  ·  Check drains':(total>=0.127?'Peak 3 hours  '+hour(peak.start)+'–'+hour(peak.end)+'  ·  '+amount(peak.mm):'Gusts to '+Math.round(max(frames,'gust'))+' mph  ·  '+frames[2].sky+' this evening'),400,438,21,748,'center');
+  label(amount(total)+' total  ·  '+summary(d),400,411,24,752,'center',color);
+  label(ahead||(total>=0.127?'Peak 3 hours  '+hour(peak.start)+'–'+hour(peak.end)+'  ·  '+amount(peak.mm):'Gusts to '+Math.round(max(frames,'gust'))+' mph  ·  '+frames[2].sky+' this evening'),400,438,21,748,'center',color);
  }
  const fetched=new Date().toLocaleString('en-US',{timeZone:zone,weekday:'short',hour:'numeric',minute:'2-digit'});
  label('% = peak hourly chance  •  inches per block  •  °F',13,471,16,422,'left');
  label('Open-Meteo  ·  Fetched '+fetched+' PT',786,471,16,342,'right');
- board.setAttribute('aria-label',title(date)+' '+amount(total)+' rain '+frames.map((f,i)=>times[i]+' '+amount(f.mm)).join(', '));
+ board.setAttribute('aria-label',title(date)+' '+amount(total)+' rain '+frames.map((f,i)=>times[i]+' '+amount(f.mm)).join(', ')+(ahead?', '+ahead:'')+(holiday?', '+holiday.replaceAll('-',' ')+' decoration':''));
  board.dataset.ready='yes';
 }
 async function update(retry=true){
